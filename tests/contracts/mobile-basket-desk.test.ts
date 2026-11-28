@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   basketPnl,
+  bookHolds,
   buildAnalysis,
   closedUnits,
   curves,
@@ -329,6 +330,84 @@ it("keeps a basket the book cannot name rather than blanking the desk", () => {
     true,
   );
   expect(otherDate.emptied.map(basket => basket.id)).toEqual(["token"]);
+});
+
+/**
+ * What the level tests below assert is a sign, not a number: prod forwards `strike_price` only where the
+ * broker's own row carried it (backend services/portfolio.py:264-267), so an option position can arrive
+ * with the strike blank, and the phone's job is to say "the book did not tell me" rather than "the book
+ * told me zero". Casting once, here, keeps every case below honest about which field it is talking about.
+ */
+const asRow = (over: Record<string, unknown>) => bookRow(over) as Parameters<typeof bookHolds>[0];
+const asLeg = (over: Record<string, unknown> = {}) => brokerLeg(over) as Parameters<typeof bookHolds>[1];
+
+/** The leg the desk asks about: named by its order token, so only the four fields can identify it. */
+const tokenLeg = () => asLeg({ symbol: "NIFTY_20261127_25600_CE" });
+
+/**
+ * `Number(null)` is `0`, and so are `Number("")`, a run of spaces and `Number("not a number")`. Read
+ * through as a stated strike, all four fabricate a contract at the bottom of the chain, which the phone
+ * then refuses as "not this leg" - the exact blank-the-desk move PR #56 exists to stop, just triggered by
+ * an empty column instead of an empty date.
+ */
+it("reads a row that states no strike as silence, never as a contract struck at zero", () => {
+  const leg = tokenLeg();
+  for (const strike of [null, undefined, "", "   ", "not a number"]) {
+    const row = asRow({ symbol: "NIFTY", strike, right: "Call", expiry: "2026-11-27" });
+    // Silence keeps the card, the same way silence about the date does...
+    expect(bookHolds(row, leg)).toBe(true);
+    // ...and prices nothing, because a mark is a number and a row that never named its level cannot be
+    // this contract.
+    expect(sameContract(row, leg)).toBe(false);
+  }
+});
+
+/** The desk-level consequence, on the shape prod actually sends for an unlevelled row. */
+it("keeps the unlevelled basket on the desk and still leaves it unpriced", () => {
+  const token = deskBasket({ id: "token", legs: [brokerLeg({ symbol: "NIFTY_20261127_25600_CE" })] });
+  const blank = bookRow({ symbol: "NIFTY", strike: null, right: "Call", expiry: "2026-11-27" });
+  const desk = deskList(
+    [token] as Parameters<typeof deskList>[0],
+    [blank] as Parameters<typeof deskList>[1],
+    true,
+  );
+  expect(desk.listed.map(basket => basket.id)).toEqual(["token"]);
+  expect(desk.emptied).toEqual([]);
+
+  // The card is on the desk without a number it has no right to claim.
+  const joined = withBookMarks(
+    [deskBasket({ legs: [brokerLeg({ symbol: "NIFTY_20261127_25600_CE", markPrice: null })] })] as Parameters<typeof withBookMarks>[0],
+    [blank] as Parameters<typeof withBookMarks>[1],
+  );
+  expect(joined.marked).toBe(0);
+  expect(joined.baskets[0].legs[0].markPrice).toBeNull();
+});
+
+/**
+ * Zero is a price the broker can state, so the fix cannot be "treat zero as absent". A row that says `0`
+ * still matches a zero-strike leg and still rejects a levelled one.
+ */
+it("still honours a strike the book really did state as zero", () => {
+  const zero = asLeg({ symbol: "NIFTY_20261127_0_CE" });
+  expect(sameContract(asRow({ symbol: "NIFTY", strike: "0", right: "Call", expiry: "2026-11-27" }), zero)).toBe(true);
+  expect(bookHolds(asRow({ symbol: "NIFTY", strike: "0.00", right: "Call", expiry: "2026-11-27" }), zero)).toBe(true);
+  // A stated zero is not the same contract as a stated 25600, and a blank is not either.
+  expect(bookHolds(asRow({ symbol: "NIFTY", strike: "0", right: "Call", expiry: "2026-11-27" }), tokenLeg())).toBe(false);
+});
+
+/**
+ * Softening the level must not turn `bookHolds` into a scrip match, since that is the bug the strict test
+ * was written for - every NIFTY position in the book credited to the newest NIFTY basket.
+ */
+it("does not let an unstated level widen the row to any NIFTY position", () => {
+  const leg = tokenLeg();
+  // A cash row names no option right, so it cannot be an option leg's contract however blank its fields.
+  expect(bookHolds(asRow({ symbol: "NIFTY", strike: null, right: null, expiry: null }), leg)).toBe(false);
+  // The other half of the same name is a different contract, stated level or not.
+  expect(bookHolds(asRow({ symbol: "NIFTY", strike: null, right: "Put", expiry: "2026-11-27" }), leg)).toBe(false);
+  // A different scrip is not this scrip, and a date the row does state still has to agree.
+  expect(bookHolds(asRow({ symbol: "BANKNIFTY", strike: null, right: "Call", expiry: "2026-11-27" }), leg)).toBe(false);
+  expect(bookHolds(asRow({ symbol: "NIFTY", strike: null, right: "Call", expiry: "2026-12-31" }), leg)).toBe(false);
 });
 
 it("keeps booked and total present even when the open half has no price", () => {

@@ -171,14 +171,24 @@ function legContract(symbol: string): { code: string; strike: number; right: "CE
   };
 }
 
-/** The same four facts as a book row states them. An unreadable one is null or NaN, never a guessed number. */
-function rowContract(row: OpenPosition): { code: string; strike: number; right: string | null; expiry: string | null } | null {
+/**
+ * The same four facts as a book row states them, with `null` for the ones it does not state.
+ *
+ * `Number(null)` and `Number("")` are both `0`, so reading the strike straight through would turn a row
+ * that says nothing about its strike into a row genuinely struck at zero - the number this function's own
+ * docstring forbids. Prod forwards `strike_price` only where the broker's row carried it
+ * (`services/portfolio.py:264-267`), and a cash row carries neither strike, right nor expiry, so silence is
+ * the normal case rather than a malformed one. A stated value that is not a number is silence too.
+ */
+function rowContract(row: OpenPosition): { code: string; strike: number | null; right: string | null; expiry: string | null } | null {
   const code = row.symbol.trim().toUpperCase();
   if (!code || code === "UNAVAILABLE") return null;
   const stated = String(row.right ?? "").trim().toUpperCase();
+  const struck = String(row.strike ?? "").trim();
+  const strike = struck === "" ? Number.NaN : Number(struck);
   return {
     code,
-    strike: Number(row.strike),
+    strike: Number.isFinite(strike) ? strike : null,
     right: stated === "" ? null : stated.startsWith("C") ? "CE" : stated.startsWith("P") ? "PE" : stated,
     expiry: expiryKey(row.expiry),
   };
@@ -216,7 +226,8 @@ export function sameContract(row: OpenPosition, leg: BasketLeg): boolean {
   // Finding #9: a strike either side cannot state as a number is not a match.
   if (!legC || !Number.isFinite(legC.strike)) return false;
   const rowC = rowContract(row);
-  if (!rowC || !Number.isFinite(rowC.strike)) return false;
+  // Silence about the strike is not agreement about it: this side hands the row's money to the leg.
+  if (!rowC || rowC.strike === null) return false;
   if (!sameScrip(rowC.code, legC.code)) return false;
   if (rowC.right !== legC.right) return false;
   if (rowC.strike !== legC.strike) return false;
@@ -237,6 +248,11 @@ export function sameContract(row: OpenPosition, leg: BasketLeg): boolean {
  * which compares the expiry only when both sides state one. Without the same rule here the phone drops
  * every basket whose legs the book cannot name - the desk goes blank while the broker still holds the
  * legs, the Positions tab still lists them and the web desk still shows the card.
+ *
+ * The strike is held to the same standard as the date, for the same reason: prod forwards `strike_price`
+ * only where the broker's row carried it, so a row may name the scrip and the option right and say nothing
+ * about the level. Treating that silence as a stated strike - which `Number(null)` does by making it zero -
+ * rejects the row and empties the card.
  */
 export function bookHolds(row: OpenPosition, leg: BasketLeg): boolean {
   const rowSymbol = row.symbol.trim().toUpperCase();
@@ -247,10 +263,10 @@ export function bookHolds(row: OpenPosition, leg: BasketLeg): boolean {
   const legC = legContract(legSymbol);
   if (!legC || !Number.isFinite(legC.strike)) return false;
   const rowC = rowContract(row);
-  if (!rowC || !Number.isFinite(rowC.strike)) return false;
+  if (!rowC) return false;
   if (!sameScrip(rowC.code, legC.code)) return false;
   if (rowC.right !== legC.right) return false;
-  if (rowC.strike !== legC.strike) return false;
+  if (rowC.strike !== null && rowC.strike !== legC.strike) return false;
   return rowC.expiry === null || rowC.expiry === legC.expiry;
 }
 
