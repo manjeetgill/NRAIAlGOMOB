@@ -1,0 +1,252 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, it, expect } from "vitest";
+import {
+  entryStamp,
+  exitStamp,
+  paperDetail,
+  paperMoney,
+  paperRows,
+  paperSide,
+  paperStatus,
+  paperTotals,
+  paperWarnings,
+  priceNote,
+  type PaperTrade,
+} from "../../packages/shared/src/api/paper-trades.ts";
+
+const root = resolve(__dirname, "../..");
+const read = (path: string) => resolve(root, path);
+const hooks = readFileSync(read("packages/shared/src/api/hooks.ts"), "utf8");
+const desk = readFileSync(read("packages/shared/src/api/basket-desk.ts"), "utf8");
+const inbox = readFileSync(read("packages/shared/src/api/order-inbox.ts"), "utf8");
+const barrel = readFileSync(read("packages/shared/src/api/index.ts"), "utf8");
+const portfolio = readFileSync(read("apps/mobile/app/(tabs)/portfolio.tsx"), "utf8");
+
+/** One engine row, as `paper_workspace.trade()` builds it: money is a string, an unknown figure is null. */
+const trade = (over: Partial<PaperTrade>): PaperTrade => ({
+  key: "manual:1",
+  id: "1",
+  kind: "manual",
+  name: "Manual paper buy",
+  source: "App scanner",
+  mode: "manual",
+  managementMode: "manual",
+  status: "open",
+  legs: [{ instrumentId: "NSE:EQ:TATA:MARGIN", label: "NSE:TATA", side: "buy", quantity: 10 }],
+  grossPnl: "150.00",
+  netPnl: "120.50",
+  costs: "29.50",
+  basis: "Simulated prices.",
+  entryAt: "2026-11-20T04:35:00+00:00",
+  exitAt: null,
+  ...over,
+});
+
+/**
+ * The phone reads prod's paper book and adds nothing to it.
+ *
+ * `GET /v1/paper-trades` already merges every paper ledger the workspace has into one row shape with its own
+ * money strings. The mobile tab is a reader of that body, so the contract worth pinning is the one the owner
+ * asked for: read-only. Nothing here may place, edit or close a paper trade, and nothing here may let a
+ * simulated row into the two live tabs.
+ */
+
+describe("the money a paper row carries is the engine's", () => {
+  it("reads the server's formatted strings without rounding them into a claim", () => {
+    expect(paperMoney("120.50")).toBe(120.5);
+    expect(paperMoney("-1,234.00")).toBe(-1234);
+    expect(paperMoney("₹80.00")).toBe(80);
+    expect(paperMoney(42)).toBe(42);
+  });
+
+  it("keeps a figure the engine never worked out as no figure, not as zero", () => {
+    expect(paperMoney(null)).toBeNull();
+    expect(paperMoney(undefined)).toBeNull();
+    expect(paperMoney("")).toBeNull();
+    expect(paperMoney("None")).toBeNull();
+    expect(paperMoney(Number.NaN)).toBeNull();
+  });
+
+  it("sums only the rows that carry a net figure, and counts the rows it skipped", () => {
+    const totals = paperTotals([
+      trade({ key: "a", netPnl: "100.00" }),
+      trade({ key: "b", netPnl: "-40.00", status: "closed" }),
+      trade({ key: "c", netPnl: null }),
+    ]);
+    expect(totals).toEqual({ net: 60, netRows: 2, open: 2, rows: 3 });
+  });
+
+  it("reports an empty book as no figures rather than a flat zero", () => {
+    expect(paperTotals([])).toEqual({ net: 0, netRows: 0, open: 0, rows: 0 });
+  });
+});
+
+describe("a row with no figure says why in the server's words", () => {
+  it("quotes the sentence prod put on the leg it could not price", () => {
+    const legs = [{ instrumentId: "a", side: "buy", quantity: 1, quality: "Saved strategy reference" }];
+    expect(priceNote(trade({ legs }))).toBe("Saved strategy reference");
+  });
+
+  it("says nothing for a leg that was priced, and nothing for one with no stated reason", () => {
+    expect(priceNote(trade({ legs: [{ instrumentId: "a", side: "buy", quantity: 1, markPrice: "104.20", quality: "Verified market price" }] })))
+      .toBe("");
+    expect(priceNote(trade({ legs: [{ instrumentId: "a", side: "buy", quantity: 1, exitPrice: "96.00" }] }))).toBe("");
+    expect(priceNote(trade({ legs: [{ instrumentId: "a", side: "buy", quantity: 1 }] }))).toBe("");
+  });
+
+  it("does not blame a leg the run already came out of", () => {
+    const legs = [
+      { instrumentId: "a", side: "buy", quantity: 1, openQuantity: 0, quality: "Quote window closed" },
+      { instrumentId: "b", side: "buy", quantity: 1 },
+    ];
+    expect(priceNote(trade({ legs }))).toBe("");
+  });
+});
+
+describe("a row is described by what the engine holds", () => {
+  it("names the side a single-leg trade points", () => {
+    expect(paperSide(trade({}))).toBe("BUY");
+    expect(paperSide(trade({ legs: [{ instrumentId: "x", side: "SELL", quantity: 2 }] }))).toBe("SELL");
+  });
+
+  it("refuses to call a two-leg strategy one-sided", () => {
+    const legs = [
+      { instrumentId: "a", side: "buy", quantity: 250 },
+      { instrumentId: "b", side: "sell", quantity: 250 },
+    ];
+    expect(paperSide(trade({ legs }))).toBe("Mixed");
+    expect(paperDetail(trade({ legs }))).toBe("2 legs");
+  });
+
+  it("counts a leg the run has already exited as nothing held", () => {
+    const legs = [{ instrumentId: "a", side: "buy", quantity: 250, openQuantity: 0 }];
+    expect(paperSide(trade({ legs }))).toBe("Flat");
+    expect(paperDetail(trade({ legs }))).toBe("manual record · nothing held");
+  });
+
+  it("shows the one contract a single-leg trade holds", () => {
+    const one = trade({ legs: [{ instrumentId: "x", label: "RELIANCE 2500 CE · 27-Nov", side: "sell", quantity: 130 }] });
+    expect(paperDetail(one)).toBe("RELIANCE 2500 CE · 27-Nov");
+  });
+
+  it("names the underlying a multi-leg trade was built on", () => {
+    const legs = [
+      { instrumentId: "a", side: "buy", quantity: 1, underlying: "NIFTY" },
+      { instrumentId: "b", side: "sell", quantity: 1, underlying: "NIFTY" },
+    ];
+    expect(paperDetail(trade({ legs }))).toBe("2 legs · NIFTY");
+  });
+
+  it("titles the state in words rather than dropping the ledger's own", () => {
+    expect(paperStatus(trade({ status: "open" }))).toBe("Open");
+    expect(paperStatus(trade({ status: "cancelled" }))).toBe("Cancelled");
+    expect(paperStatus(trade({ status: "" }))).toBe("Unknown");
+  });
+
+  it("says why rows are blank above the table, where a sentence has room", () => {
+    expect(portfolio).toContain("priceNote(row)");
+    expect(portfolio).toContain("Trades with no figure:");
+  });
+});
+
+describe("dates read as the trader's own session", () => {
+  it("says nothing for a row the engine never timestamped", () => {
+    expect(entryStamp(trade({ entryAt: null }))).toBe("");
+    expect(entryStamp(trade({ entryAt: "not a date" }))).toBe("");
+    expect(exitStamp(trade({ exitAt: null }))).toBe("");
+  });
+
+  it("dates a trade opened in an earlier session and times one opened today", () => {
+    const older = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    expect(entryStamp(trade({ entryAt: older }))).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(entryStamp(trade({ entryAt: new Date().toISOString() }))).not.toBe("");
+  });
+});
+
+describe("the body is read as sent, and a ledger that failed is not a silent gap", () => {
+  it("treats a missing or malformed trades list as an empty book", () => {
+    expect(paperRows(undefined)).toEqual([]);
+    expect(paperRows({ trades: null })).toEqual([]);
+    expect(paperRows({ trades: [trade({}), null as unknown as PaperTrade] })).toHaveLength(1);
+  });
+
+  it("drops a row with no legs rather than painting a row it cannot describe", () => {
+    expect(paperRows({ trades: [{ ...trade({}), legs: "none" as unknown as [] }] })).toEqual([]);
+  });
+
+  it("keeps prod's sentences about the read", () => {
+    expect(paperWarnings({ warnings: ["  ", "Options paper records could not be loaded."] })).toEqual(
+      ["Options paper records could not be loaded."]);
+    expect(paperWarnings({})).toEqual([]);
+    expect(paperWarnings(undefined)).toEqual([]);
+  });
+});
+
+describe("the read is one deliberate request, not a poll", () => {
+  it("asks the route the web desk asks, for freshly valued rows", () => {
+    expect(hooks).toContain('client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "current" } })');
+    expect(hooks).toContain("queryKey: queryKeys.paperTrades.read()");
+  });
+
+  it("refuses to put a twelve-second fan-out on a timer, a focus change or a retry loop", () => {
+    const hook = hooks.slice(hooks.indexOf("const usePaperTrades"), hooks.indexOf("const usePaperTrades") + 900);
+    expect(hook).toContain("refetchInterval: false");
+    expect(hook).toContain("refetchOnWindowFocus: false");
+    expect(hook).toContain("retry: false");
+  });
+});
+
+describe("nothing on the phone may change the paper book", () => {
+  it("reaches only the list route, never an entry, edit or close on the same prefix", () => {
+    expect(hooks).not.toMatch(/paper-trades\/(holdings|scanner-drafts|\$|.*close)/);
+    expect(portfolio).not.toMatch(/client\.(post|patch|put|delete)/);
+    for (const write of ["usePlaceOrder", "useExitLeg", "useRecordExitPrice", "useRemoveLeg", "useCloseBasket", "useStartLiveCopy", "useCloseRun"]) {
+      expect(portfolio).not.toContain(write);
+    }
+  });
+
+  it("gives the paper table no row press, so no tap can open a ticket", () => {
+    const paperView = portfolio.slice(
+      portfolio.indexOf("const renderPaper"),
+      portfolio.indexOf("return (\n    <View style={styles.container}>"),
+    );
+    expect(paperView.length).toBeGreaterThan(200);
+    expect(paperView).toContain("rows={paperList}");
+    expect(paperView).not.toContain("onRowPress");
+  });
+
+  it("hides the new-order button while the paper tab is on screen", () => {
+    expect(portfolio).toContain('{tab === "paper" ? null : (');
+    expect(portfolio).toContain('accessibilityLabel="New order"');
+  });
+
+  it("reads the book only while its own tab is the one the trader is looking at", () => {
+    expect(portfolio).toContain('usePaperTrades({ enabled: focused && tab === "paper" })');
+  });
+});
+
+describe("the paper tab stays out of the live book", () => {
+  it("keeps the live desk's exclusion of simulated baskets", () => {
+    expect(desk).toContain('basket.kind === "run" && basket.provider !== "paper"');
+    expect(desk).toContain('if (basket.provider === "paper") return basket;');
+  });
+
+  it("keeps the inbox live-only, which is why the paper rows need a tab of their own", () => {
+    expect(hooks).toContain("liveNotices(await client.get<OrderInboxBody>");
+    expect(inbox).toContain('return rows.filter(row => row && row.mode === "live");');
+  });
+
+  it("feeds paper rows to no live marker, so a simulated price can never stream a broker row", () => {
+    expect(portfolio).toContain("markPositions(savedPositions, feed.quotes, underlyings)");
+    expect(portfolio).not.toContain("markPositions(prodPaper");
+    expect(portfolio).not.toContain("markHoldings(prodPaper");
+  });
+
+  it("exports the reader from the barrel the screens import", () => {
+    for (const name of ["paperRows", "paperSide", "paperDetail", "paperStatus", "paperTotals", "paperWarnings", "paperMoney", "entryStamp", "exitStamp", "priceNote"]) {
+      expect(barrel).toContain(`${name},`);
+    }
+    expect(barrel).toContain('} from "./paper-trades";');
+  });
+});

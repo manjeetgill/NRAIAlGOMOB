@@ -106,6 +106,7 @@ it("names the words and the rows searched when nothing matches, instead of a fla
   expect(screen).toContain('No ${noun} in this book matches “${query.trim()}”.');
   expect(screen).toContain("if (positionRows.length === 0) return noMatch(\"position\", positions.length);");
   expect(screen).toContain("if (holdingRows.length === 0) return noMatch(\"holding\", holdings.length);");
+  expect(screen).toContain("if (paperList.length === 0) return noMatch(\"paper trade\", prodPaper.length);");
   // The two states a broker really reports are still said in their own words, and only after a filtered
   // list has been ruled out, so an empty account never borrows the filter's message and vice versa.
   expect(screen).toContain("if (positions.length === 0) {");
@@ -119,6 +120,7 @@ it("keeps the account's sums whole and says so while a filter runs", () => {
   expect(screen).toContain("const holdingTotals = totals(holdings);");
   expect(screen).toContain("the sums above are the whole book");
   // The field counts the tab it sits under, so its number is the number of rows below it.
-  expect(screen).toContain("const shownCount = tab === \"positions\" ? positionRows.length : holdingRows.length;");
+  expect(screen).toContain("const shownCount = tab === \"positions\" ? positionRows.length : tab === \"holdings\" ? holdingRows.length : paperList.length;");
+  expect(screen).toContain("const bookCount = tab === \"positions\" ? positions.length : tab === \"holdings\" ? holdings.length : prodPaper.length;");
   expect(screen).toContain("${shownCount}/${bookCount}");
 });
