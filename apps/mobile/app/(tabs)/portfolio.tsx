@@ -18,6 +18,13 @@
  * The sums of the book sit above the rows rather than below them, so the trader reads the account's
  * P&L before scrolling. Both are followed by the row counts that produced them: a figure that adds
  * only the rows carrying one would otherwise read as the whole book.
+ *
+ * The third tab is a different book. Paper trades are the engine's own simulated rows - options strategies,
+ * scanner entries, algo runs - and prod already lists them at `GET /v1/paper-trades` with the numbers it
+ * worked out. This tab reads that body and paints it: no leg is priced here, no sum is invented, and none of
+ * the routes that open, edit or close a paper trade is reached. It stays apart from the two live tabs rather
+ * than mixing into them, because the positions and holdings the broker named must never share a row list with
+ * a trade the broker never saw.
  */
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -28,7 +35,7 @@ import { useOrderTicket } from "@nraialgo/shared/hooks";
 import { useTheme } from "@/components/ThemeProvider";
 import { BuySheet } from "@/components/BuySheet";
 import { SortableTable } from "@/components/SortableTable";
-import { formatPercent, formatNumber } from "@nraialgo/shared/utils";
+import { formatIST, formatPercent, formatNumber } from "@nraialgo/shared/utils";
 import { Ionicons } from "@expo/vector-icons";
 import { useApi } from "@/hooks/useApi";
 import { useLastKnown } from "@/hooks/useLastKnown";
@@ -36,6 +43,8 @@ import { useQuoteMemory } from "@/hooks/useQuoteMemory";
 import { useAuthStore } from "@nraialgo/shared/stores";
 import {
   derivativeCodes,
+  entryStamp,
+  exitStamp,
   filterRows,
   iciciAccountSection,
   iciciHoldings,
@@ -43,6 +52,14 @@ import {
   markHoldings,
   markPositions,
   nextSort,
+  paperDetail,
+  paperMoney,
+  paperRows,
+  paperSide,
+  paperStatus,
+  paperTotals,
+  paperWarnings,
+  priceNote,
   queryKeys,
   sortRows,
   streamIdFor,
@@ -52,6 +69,7 @@ import {
   type Marked,
   type MarkedPosition,
   type OpenPosition,
+  type PaperTrade,
   type QuoteEntry,
   type SortColumn,
   type SortState,
@@ -60,6 +78,7 @@ import {
 const TABS = [
   { id: "positions", label: "Positions" },
   { id: "holdings", label: "Holdings" },
+  { id: "paper", label: "Paper" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -124,8 +143,34 @@ const HOLDING_COLUMNS: SortColumn<HoldingRow>[] = [
   { key: "today", label: "Today ₹", width: 50, numeric: true, value: (row) => row.todayPnl },
 ];
 
+/** A trade's entry moment as a sortable instant; a row prod never timestamped sorts last, as every empty figure does. */
+const entryTime = (row: PaperTrade): number | null => {
+  const at = Date.parse(row.entryAt ?? "");
+  return Number.isFinite(at) ? at : null;
+};
+
+const netOf = (row: PaperTrade): number | null => paperMoney(row.netPnl);
+const grossOf = (row: PaperTrade): number | null => paperMoney(row.grossPnl);
+
+/**
+ * The paper book's columns, all of them read off the trade row rather than built from its legs.
+ *
+ * A paper trade is often several legs - a covered call, a ratio, a run the engine entered in pieces - and a
+ * basket has one entry price the way a stock has one height. The engine's own trade-level figures (net, gross,
+ * the charges it estimated) are what it publishes and what a row may claim, so no rupee here is a sum this
+ * screen did arithmetic on.
+ */
+const PAPER_COLUMNS: SortColumn<PaperTrade>[] = [
+  { key: "trade", label: "Trade", width: 84, value: (row) => row.name },
+  { key: "side", label: "Side", width: 44, value: (row) => paperSide(row) },
+  { key: "status", label: "State", width: 46, value: (row) => row.status },
+  { key: "net", label: "Net ₹", width: 54, numeric: true, value: netOf },
+  { key: "gross", label: "Gross ₹", width: 54, numeric: true, value: grossOf },
+  { key: "entered", label: "Entered", width: 54, numeric: true, value: entryTime },
+];
+
 export default function PortfolioScreen() {
-  const { useOpenPositions, useIciciAccount } = useApi();
+  const { useOpenPositions, useIciciAccount, usePaperTrades } = useApi();
   const { resolvedTheme } = useTheme();
   const router = useRouter();
   const [tab, setTab] = useState<TabId>("positions");
@@ -138,6 +183,13 @@ export default function PortfolioScreen() {
   // A hidden tab stops polling (see useScreenFocused); the account SSE keeps the cache current.
   const focused = useScreenFocused();
   const { data: account, refetch: refetchAccount } = useIciciAccount({ queryKey: queryKeys.brokerAccount.icici(), subscribed: focused, gcTime: Infinity });
+
+  // The engine's paper book, asked for only while its own tab is on screen. Prod rebuilds that body from every
+  // paper ledger the workspace has and may price the open rows from the vendor again, so neither a background
+  // poll nor a return to the app reads it: the trader opening the tab does, and pulling to refresh does.
+  const paperRead = usePaperTrades({ enabled: focused && tab === "paper" });
+  const prodPaper = useMemo(() => paperRows(paperRead.data), [paperRead.data]);
+  const paperNotes = useMemo(() => paperWarnings(paperRead.data), [paperRead.data]);
 
   const prodPositions = useMemo(() => data ?? [], [data]);
   const prodHoldings = useMemo(() => iciciHoldings(account ?? {}), [account]);
@@ -213,6 +265,7 @@ export default function PortfolioScreen() {
   // order, so reading a sorted book never reorders the other one behind the trader's back.
   const [positionSort, setPositionSort] = useState<SortState | null>(null);
   const [holdingSort, setHoldingSort] = useState<SortState | null>(null);
+  const [paperSort, setPaperSort] = useState<SortState | null>(null);
   // The book runs to dozens of rows on a phone, so the symbol the trader is looking for is often below the
   // fold. This narrows the rows the broker already sent - it asks prod for nothing - and it is only ever
   // open or cleared together with the words in it, so a count on this screen is always the count of what
@@ -223,15 +276,22 @@ export default function PortfolioScreen() {
     row.symbol, underlyings[row.symbol.trim().toUpperCase()] ?? "", row.strike, row.right, row.expiry, row.side,
   ]), [positions, query, underlyings]);
   const holdingMatches = useMemo(() => filterRows(holdings, query, (row) => [row.symbol, row.name]), [holdings, query]);
+  // A paper row is searchable by the words the engine gave it and by the contracts inside it, because the name
+  // of a run ("NIFTY 27-Nov protected calendar") is rarely what the trader is looking for.
+  const paperMatches = useMemo(() => filterRows(prodPaper, query, (row) => [
+    row.name, row.source, row.status, row.kind,
+    ...row.legs.flatMap((leg) => [leg.label, leg.underlying, leg.instrumentId]),
+  ]), [prodPaper, query]);
   const positionRows = useMemo(() => sortRows(positionMatches, POSITION_COLUMNS, positionSort), [positionMatches, positionSort]);
   const holdingRows = useMemo(() => sortRows(holdingMatches, HOLDING_COLUMNS, holdingSort), [holdingMatches, holdingSort]);
+  const paperList = useMemo(() => sortRows(paperMatches, PAPER_COLUMNS, paperSort), [paperMatches, paperSort]);
   // The field counts the tab it sits under, so the number beside the words is the number of rows below them.
-  const shownCount = tab === "positions" ? positionRows.length : holdingRows.length;
-  const bookCount = tab === "positions" ? positions.length : holdings.length;
+  const shownCount = tab === "positions" ? positionRows.length : tab === "holdings" ? holdingRows.length : paperList.length;
+  const bookCount = tab === "positions" ? positions.length : tab === "holdings" ? holdings.length : prodPaper.length;
 
   const colors = useMemo(() => resolvedTheme === "dark"
-    ? { bg: "#0f172a", card: "#1e293b", text: "#f1f5f9", muted: "#64748b", border: "#334155", live: "#22c55e", accent: "#38bdf8", brand: { "600": "#38bdf8" } }
-    : { bg: "#f8fafc", card: "#ffffff", text: "#0f172a", muted: "#64748b", border: "#e2e8f0", live: "#16a34a", accent: "#0284c7", brand: { "600": "#0284c7" } }, [resolvedTheme]);
+    ? { bg: "#0f172a", card: "#1e293b", text: "#f1f5f9", muted: "#64748b", border: "#334155", live: "#22c55e", accent: "#38bdf8", warn: "#fbbf24", brand: { "600": "#38bdf8" } }
+    : { bg: "#f8fafc", card: "#ffffff", text: "#0f172a", muted: "#64748b", border: "#e2e8f0", live: "#16a34a", accent: "#0284c7", warn: "#b45309", brand: { "600": "#0284c7" } }, [resolvedTheme]);
   const theme = useMemo(() => ({ card: colors.card, text: colors.text, muted: colors.muted, border: colors.border, accent: colors.accent }), [colors]);
 
   const styles = useMemo(() => StyleSheet.create({
@@ -255,6 +315,9 @@ export default function PortfolioScreen() {
     // A filtered book still shows the account's own sums, so the line says which rows are on screen and
     // that the figures above them were not narrowed with them.
     filterNote: { paddingHorizontal: 16, paddingTop: 8, fontSize: 11, fontWeight: "600", color: colors.accent },
+    // A caveat prod wrote about its own read. Amber rather than the accent, because it qualifies the rows
+    // under it instead of describing them.
+    warn: { paddingHorizontal: 14, paddingVertical: 2, fontSize: 11, fontWeight: "600", color: colors.warn },
     tabContainer: { flexDirection: "row", flex: 1, backgroundColor: colors.card, borderRadius: 8, padding: 4, borderWidth: 1, borderColor: colors.border },
     tabButton: { flex: 1, paddingVertical: 10, alignItems: "center", borderRadius: 6 },
     tabButtonActive: { backgroundColor: colors.accent },
@@ -290,6 +353,13 @@ export default function PortfolioScreen() {
 
   const positionTotals = totals(positions);
   const holdingTotals = totals(holdings);
+  const paperSummary = paperTotals(prodPaper);
+  // A row the engine never priced keeps an empty cell, and the reason prod gave for it is named once above the
+  // table rather than on each row: a figure column is too narrow for the sentence, and a clipped one is worse
+  // than none. Distinct, because several rows often share one ledger and therefore one reason.
+  const unpricedWords = Array.from(new Set(
+    prodPaper.filter((row) => paperMoney(row.netPnl) === null).map((row) => priceNote(row)).filter(Boolean),
+  ));
 
   /** The book's two sums, above the rows that make them up. Each names the rows it actually added. */
   const totalsCard = (summary: ReturnType<typeof totals>) => {
@@ -319,6 +389,50 @@ export default function PortfolioScreen() {
     );
   };
 
+
+  /**
+   * The paper book's two figures.
+   *
+   * Both carry the row counts that produced them, exactly as the live tabs do, and neither is a broker
+   * number: this is what the engine says its simulated trades are worth, read at the moment the server
+   * answered. A book with nothing priced says so instead of showing a flat zero.
+   */
+  const paperTotalsCard = (summary: ReturnType<typeof paperTotals>) => {
+    const asOf = String(paperRead.data?.asOf ?? "");
+    const read = asOf && Number.isFinite(Date.parse(asOf)) ? formatIST(asOf, { dateStyle: "short", timeStyle: "short" }) : "";
+    return (
+      <View style={styles.totals}>
+        <View style={styles.totalsFigure}>
+          <Text style={styles.totalsLabel}>Paper P&amp;L</Text>
+          <Text style={[styles.totalsValue,
+            summary.netRows === 0 ? styles.dimValue : summary.net >= 0 ? styles.pnlPositive : styles.pnlNegative]}>
+            {summary.netRows === 0 ? "Not available" : sumText(summary.net)}
+          </Text>
+          <Text style={styles.totalsCoverage}>
+            {summary.netRows} of {summary.rows} trades carry a net figure
+            {summary.netRows === 0 ? " · the engine has priced none of them" : ""}
+          </Text>
+          {unpricedWords.length ? (
+            <Text style={styles.totalsCoverage}>{`Trades with no figure: ${unpricedWords.join(" · ")}`}</Text>
+          ) : null}
+        </View>
+        <View style={styles.totalsFigure}>
+          <Text style={styles.totalsLabel}>Open trades</Text>
+          <Text style={styles.totalsValue}>{formatNumber(summary.open, 0)}</Text>
+          <Text style={styles.totalsCoverage}>of {summary.rows} paper trades{read ? ` · read ${read}` : ""}</Text>
+        </View>
+      </View>
+    );
+  };
+
+  /** Every notice the read carried, in prod's words, above the rows they qualify. */
+  const warningLines = (lines: readonly string[]) => (lines.length === 0 ? null : (
+    <View style={{ paddingTop: 6 }}>
+      {lines.map((line) => (
+        <Text key={line} style={styles.warn}>{line}</Text>
+      ))}
+    </View>
+  ));
 
   // Prod's own words still label a list that has nothing in it, and the phone's own copy still has to say
   // when it is the thing on screen. Neither ever replaces rows that arrived.
@@ -423,6 +537,49 @@ export default function PortfolioScreen() {
         return { text: item.todayPnl === null ? "" : sumText(item.todayPnl), style: pnlStyle(item.todayPnl) };
       default:
         return { text: item.symbol };
+    }
+  };
+
+  /**
+   * One paper row, drawn from the trade the engine reported.
+   *
+   * Nothing is worked out here: the side comes from the legs prod sent, the money is prod's own string read as
+   * a number, and a figure the engine left empty is left empty on screen too, in the same quiet style the
+   * live tabs use for a broker row with no price.
+   */
+  const paperCell = (item: PaperTrade, column: SortColumn<PaperTrade>) => {
+    switch (column.key) {
+      case "side": {
+        const side = paperSide(item);
+        return {
+          text: side,
+          style: side === "BUY" ? styles.buyValue : side === "SELL" ? styles.sellValue : styles.dimValue,
+        };
+      }
+      case "status":
+        return { text: paperStatus(item), sub: item.source };
+      case "net": {
+        const value = paperMoney(item.netPnl);
+        const costs = paperMoney(item.costs);
+        return {
+          text: value === null ? "" : sumText(value),
+          style: value === null ? styles.dimValue : pnlStyle(value),
+          // The engine's net figure is after the charges it estimated for the round trip, so the row names
+          // what was taken off rather than letting a smaller number read as a better trade.
+          sub: costs === null || costs === 0 ? "" : `${formatNumber(Math.abs(costs), 0)} costs`,
+        };
+      }
+      case "gross": {
+        const value = paperMoney(item.grossPnl);
+        return { text: value === null ? "" : sumText(value), style: value === null ? styles.dimValue : pnlStyle(value) };
+      }
+      case "entered": {
+        const opened = entryStamp(item);
+        const closed = exitStamp(item);
+        return { text: opened, sub: closed ? `left ${closed}` : "", style: opened ? undefined : styles.dimValue };
+      }
+      default:
+        return { text: item.name, sub: paperDetail(item) };
     }
   };
 
@@ -544,6 +701,72 @@ export default function PortfolioScreen() {
     );
   };
 
+  /**
+   * The paper book. Read-only in the fullest sense the phone can offer: no row is pressable, so no tap here
+   * can reach a ticket, and the routes that open, edit or close a paper trade are never called.
+   */
+  const renderPaper = () => {
+    if (paperRead.isPending) {
+      return (
+        <View style={[styles.container, styles.loading]}>
+          <ActivityIndicator size="large" color={resolvedTheme === "dark" ? "#38bdf8" : "#0284c7"} />
+          <Text style={[styles.emptyText, { marginTop: 12 }]}>Reading the paper book…</Text>
+        </View>
+      );
+    }
+
+    if (paperRead.isError && prodPaper.length === 0) {
+      return (
+        <View style={[styles.container, styles.empty]}>
+          {warningLines(paperNotes)}
+          <Text style={styles.emptyText}>
+            {`Paper trades could not be read.${paperRead.error?.message ? `\n${paperRead.error.message}` : ""}`}
+          </Text>
+          <TouchableOpacity style={styles.retry} onPress={() => void paperRead.refetch()}>
+            <Text style={styles.retryText}>Tap to try again</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    if (prodPaper.length === 0) {
+      // An empty list and a list whose ledgers all failed are different facts, and the server has already
+      // said which one it is, so its sentences go on screen before the words "no trades".
+      return (
+        <View style={[styles.empty, { flex: 1 }]}>
+          {warningLines(paperNotes)}
+          <Text style={styles.emptyText}>No paper trades</Text>
+        </View>
+      );
+    }
+
+    if (paperList.length === 0) return noMatch("paper trade", prodPaper.length);
+
+    return (
+      <>
+        {warningLines(paperNotes)}
+        {paperTotalsCard(paperSummary)}
+        {paperList.length < prodPaper.length ? (
+          <Text style={styles.filterNote}>
+            {`Showing ${paperList.length} of ${prodPaper.length} paper trades · the sums above are the whole book`}
+          </Text>
+        ) : null}
+        <SortableTable
+          rows={paperList}
+          columns={PAPER_COLUMNS}
+          sort={paperSort}
+          onSort={(column) => setPaperSort(nextSort(column, paperSort))}
+          cell={paperCell}
+          keyOf={(item) => item.key}
+          theme={theme}
+          refreshControl={
+            <RefreshControl refreshing={paperRead.isFetching} onRefresh={() => void paperRead.refetch()} colors={[resolvedTheme === "dark" ? "#38bdf8" : "#0284c7"]} />
+          }
+        />
+      </>
+    );
+  };
+
   return (
     <View style={styles.container}>
       <View style={styles.headerRow}>
@@ -575,7 +798,9 @@ export default function PortfolioScreen() {
           <Ionicons name="search" size={16} color={colors.muted} />
           <TextInput
             style={styles.filterInput}
-            placeholder={tab === "positions" ? "Symbol, strike, expiry or side" : "Symbol or company name"}
+            placeholder={tab === "positions" ? "Symbol, strike, expiry or side"
+              : tab === "holdings" ? "Symbol or company name"
+                : "Name, ledger or contract"}
             placeholderTextColor={colors.muted}
             value={query}
             onChangeText={setQuery}
@@ -592,16 +817,20 @@ export default function PortfolioScreen() {
         </View>
       ) : null}
 
-      {tab === "positions" ? renderPositions() : renderHoldings()}
+      {tab === "positions" ? renderPositions() : tab === "holdings" ? renderHoldings() : renderPaper()}
 
       {/* Mounted only while a ticket is open, exactly as on the watchlist: the row press below builds a
           ticket from that position, and a sheet nobody renders is a press that answers nothing. */}
       {ticket.visible ? <BuySheet ticket={ticket} /> : null}
 
-      {/* The ticket stays reachable from both tabs, exactly as it was from the single screen. */}
-      <TouchableOpacity style={styles.fab} onPress={() => handleOpenTicket()} accessibilityLabel="New order">
-        <Ionicons name="add" size={28} color="white" />
-      </TouchableOpacity>
+      {/* The ticket stays reachable from both live tabs, exactly as it was from the single screen. It is absent
+          from the paper book on purpose: a new-order button over simulated rows would offer to place a live
+          order at the moment the trader is reading something that never went to the broker. */}
+      {tab === "paper" ? null : (
+        <TouchableOpacity style={styles.fab} onPress={() => handleOpenTicket()} accessibilityLabel="New order">
+          <Ionicons name="add" size={28} color="white" />
+        </TouchableOpacity>
+      )}
     </View>
   );
 }
