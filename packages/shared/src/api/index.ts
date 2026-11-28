@@ -233,6 +233,16 @@ export {
 } from "./basket-desk";
 
 export {
+  watchlistTarget,
+  watchlistRefusal,
+  watchlistSlots,
+  watchlistLabel,
+  holdsInList,
+  createdListCount,
+  type WatchlistTarget,
+} from "./watchlist-picker";
+
+export {
   cancelDecision,
   cancelLegs,
   stoppableLegs,

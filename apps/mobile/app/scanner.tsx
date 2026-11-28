@@ -5,6 +5,11 @@
  * Lightweight mobile view: one row per event with the figures `/v1/technical-events` files beside it —
  * the instrument, the saved session and timeframe, and the close of the candle the rule matched on.
  * A row opens the saved scan's own chart, the same evidence read the web scanner makes.
+ *
+ * A cash row also carries a star, which files that stock into a list the trader picks from the sheet: the
+ * scanner owns no list of its own, so the write goes to the same lists the Watchlist tab shows, and the one
+ * read it needs runs only while the sheet is open. A derivatives row is refused in words rather than shown
+ * as an icon that cannot act, because prod's watchlist write accepts NSE and BSE stocks only.
  */
 
 import React, { useState, useMemo, useCallback } from "react";
@@ -16,7 +21,8 @@ import { formatRupees } from "@nraialgo/shared/utils";
 import { useApi } from "@/hooks/useApi";
 import { useScreenFocused } from "@/hooks/useScreenFocused";
 import { asMs } from "@/utils/scan-chart";
-import { iciciHoldings, queryKeys } from "@nraialgo/shared/api";
+import { WatchlistPicker } from "@/components/WatchlistPicker";
+import { iciciHoldings, queryKeys, watchlistLabel, watchlistRefusal, watchlistTarget } from "@nraialgo/shared/api";
 import type { ScannerSignalType } from "@nraialgo/shared/api";
 
 type SignalFilter = "all" | "breakout" | "breakdown" | "support" | "resistance" | "hm";
@@ -85,12 +91,29 @@ const SIGNAL_LABELS: Record<ScannerSignalType, string> = {
 };
 
 export default function ScannerScreen() {
-  const { useTechnicalEvents, useOpenPositions, useIciciAccount, useChainUnderlyings, useContractUnderlyings, useBuiltinWatchlist } = useApi();
+  const { useTechnicalEvents, useOpenPositions, useIciciAccount, useChainUnderlyings, useContractUnderlyings, useBuiltinWatchlist, useWatchlist } = useApi();
   const { resolvedTheme } = useTheme();
   const router = useRouter();
   const [universe, setUniverse] = useState<UniverseFilter>("all");
   const [filter, setFilter] = useState<SignalFilter>("all");
   const focused = useScreenFocused();
+
+  // The picker works on one scan row at a time, so the sheet is mounted for that row only - which is also
+  // what resets its per-list state between stocks. `saved` remembers where this screen put a stock so the
+  // card's star stays filled after the sheet closes; a list it never wrote to is never claimed.
+  const [picking, setPicking] = useState<string | null>(null);
+  const [asked, setAsked] = useState<string | null>(null);
+  const [saved, setSaved] = useState<Record<string, number>>({});
+  const [warmList, setWarmList] = useState(1);
+  // Asks on intent, not on focus: one cached read names all five lists and states the members of the list
+  // it came from, and the Watchlist tab already holds this exact key. Polling is switched off here because
+  // a scan screen has no business keeping a priced list warm.
+  const target = picking === null ? null : watchlistTarget(picking);
+  const { data: listPage, error: listError, isLoading: listLoading } = useWatchlist(warmList, {
+    queryKey: queryKeys.watchlist.list(warmList),
+    enabled: target !== null,
+    refetchInterval: false,
+  });
 
   // Technical events scanner data
   const { data, isLoading, isError, refetch } = useTechnicalEvents({ enabled: focused });
@@ -254,6 +277,7 @@ export default function ScannerScreen() {
     row: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 2 },
     label: { fontSize: 11, color: colors.muted },
     value: { fontSize: 13, fontWeight: "500", color: colors.text },
+    cardNote: { fontSize: 11, color: colors.muted, marginTop: 7, lineHeight: 16 },
     empty: { flex: 1, alignItems: "center", justifyContent: "center", padding: 40 },
     emptyText: { fontSize: 14, color: colors.muted, textAlign: "center" },
     loading: { flex: 1, alignItems: "center", justifyContent: "center" },
@@ -327,46 +351,88 @@ export default function ScannerScreen() {
       + (signal.runId ? `&run_id=${encodeURIComponent(signal.runId)}` : ""));
   }, [router]);
 
-  const renderSignalCard = useCallback((signal: { instrument: string; kind: string; at: number | null; close: number | null; session: string; timeframe: string; runId: string }) => (
-    <TouchableOpacity
-      style={styles.card}
-      onPress={() => openChart(signal)}
-      accessibilityRole="button"
-      accessibilityLabel={`Open the ${getBadgeLabel(signal.kind)} scan chart for ${signal.instrument}`}
-    >
-      <View style={styles.header}>
-        <Text style={styles.symbol}>{signal.instrument}</Text>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Text style={[styles.badge, getBadgeStyle(signal.kind)]}>{getBadgeLabel(signal.kind)}</Text>
-          <Ionicons name="chevron-forward" size={14} color={colors.muted} />
+  /**
+   * A star is an offer, not a question the server has to answer: a cash row opens the picker, and a row the
+   * watchlist cannot hold prints prod's own limit instead of doing nothing. The reason waits for the tap so
+   * a derivatives card stays as short as it was before this control existed.
+   */
+  const toggleSave = useCallback((instrument: string) => {
+    if (watchlistRefusal(instrument)) {
+      setAsked(asked === instrument ? null : instrument);
+      setPicking(null);
+      return;
+    }
+    setAsked(null);
+    setPicking(instrument);
+  }, [asked]);
+
+  const renderSignalCard = useCallback((signal: { instrument: string; kind: string; at: number | null; close: number | null; session: string; timeframe: string; runId: string }) => {
+    const refusal = watchlistRefusal(signal.instrument);
+    const filed = saved[signal.instrument];
+    const note = refusal !== null && asked === signal.instrument
+      ? refusal
+      : filed !== undefined
+        ? `Saved in ${watchlistLabel(listPage?.lists?.find(info => info.number === filed) ?? { number: filed, count: 0 })}`
+        : null;
+    return (
+      <TouchableOpacity
+        style={styles.card}
+        onPress={() => openChart(signal)}
+        accessibilityRole="button"
+        accessibilityLabel={`Open the ${getBadgeLabel(signal.kind)} scan chart for ${signal.instrument}`}
+      >
+        <View style={styles.header}>
+          <Text style={styles.symbol}>{signal.instrument}</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Text style={[styles.badge, getBadgeStyle(signal.kind)]}>{getBadgeLabel(signal.kind)}</Text>
+            <TouchableOpacity
+              hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
+              onPress={() => toggleSave(signal.instrument)}
+              accessibilityRole="button"
+              accessibilityLabel={refusal
+                ? `${signal.instrument} cannot be saved to a watchlist. Find out why.`
+                : filed
+                  ? `Saved in a watchlist. Choose the list again.`
+                  : `Add ${signal.instrument} to a watchlist`}
+            >
+              <Ionicons
+                name={filed ? "star" : "star-outline"}
+                size={18}
+                color={refusal ? colors.muted : colors.accent}
+                style={refusal ? { opacity: 0.5 } : undefined}
+              />
+            </TouchableOpacity>
+            <Ionicons name="chevron-forward" size={14} color={colors.muted} />
+          </View>
         </View>
-      </View>
-      {signal.close !== null ? (
+        {signal.close !== null ? (
+          <View style={styles.row}>
+            <Text style={styles.label}>Candle close</Text>
+            <Text style={[styles.value, { color: signal.kind.includes("buy") || signal.kind === "breakout" ? colors.buy : colors.sell }]}>
+              {formatRupees(signal.close)}
+            </Text>
+          </View>
+        ) : null}
         <View style={styles.row}>
-          <Text style={styles.label}>Candle close</Text>
-          <Text style={[styles.value, { color: signal.kind.includes("buy") || signal.kind === "breakout" ? colors.buy : colors.sell }]}>
-            {formatRupees(signal.close)}
-          </Text>
+          <Text style={styles.label}>Session</Text>
+          <Text style={styles.value}>{signal.session}</Text>
         </View>
-      ) : null}
-      <View style={styles.row}>
-        <Text style={styles.label}>Session</Text>
-        <Text style={styles.value}>{signal.session}</Text>
-      </View>
-      {signal.timeframe ? (
-        <View style={styles.row}>
-          <Text style={styles.label}>Timeframe</Text>
-          <Text style={styles.value}>{signal.timeframe}</Text>
-        </View>
-      ) : null}
-      {candleTime(signal.at) ? (
-        <View style={styles.row}>
-          <Text style={styles.label}>Candle at</Text>
-          <Text style={styles.value}>{candleTime(signal.at)}</Text>
-        </View>
-      ) : null}
-    </TouchableOpacity>
-  ), [styles, colors, openChart, getBadgeLabel, getBadgeStyle]);
+        {signal.timeframe ? (
+          <View style={styles.row}>
+            <Text style={styles.label}>Timeframe</Text>
+            <Text style={styles.value}>{signal.timeframe}</Text>
+          </View>
+        ) : null}
+        {candleTime(signal.at) ? (
+          <View style={styles.row}>
+            <Text style={styles.label}>Candle at</Text>
+            <Text style={styles.value}>{candleTime(signal.at)}</Text>
+          </View>
+        ) : null}
+        {note ? <Text style={styles.cardNote}>{note}</Text> : null}
+      </TouchableOpacity>
+    );
+  }, [styles, colors, openChart, getBadgeLabel, getBadgeStyle, toggleSave, saved, asked, listPage]);
 
   if (isLoading) {
     return (
@@ -496,6 +562,27 @@ export default function ScannerScreen() {
           refreshControl={<RefreshControl refreshing={false} onRefresh={() => void refetch()} colors={[colors.accent]} />}
         />
       )}
+
+      {/* Mounted only while a row is being filed, so leaving the sheet throws the picker's per-list state
+          away and the next stock starts from a clean sheet. */}
+      {picking !== null && target !== null ? (
+        <WatchlistPicker
+          visible
+          target={target}
+          page={listPage}
+          loading={listLoading}
+          failure={listError ? listError.message : null}
+          warmList={warmList}
+          onWarm={setWarmList}
+          onClose={() => setPicking(null)}
+          onSaved={(list, added) => setSaved(prev => {
+            const next = { ...prev };
+            if (added) next[picking] = list;
+            else delete next[picking];
+            return next;
+          })}
+        />
+      ) : null}
     </View>
   );
 }
