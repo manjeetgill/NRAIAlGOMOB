@@ -8,7 +8,7 @@
 import React, { useState } from "react";
 import { Alert, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import type { WatchlistInfo } from "@nraialgo/shared/api";
+import { createdListCount, type WatchlistInfo } from "@nraialgo/shared/api";
 import { useTheme } from "./ThemeProvider";
 import { useApi } from "@/hooks/useApi";
 
@@ -79,7 +79,7 @@ export function WatchlistManager({ visible, onClose, lists, maxLists, activeList
         <View style={styles.sheet}>
           <View style={styles.handle} />
           <View style={styles.header}>
-            <Text style={styles.title}>{`Your watchlists (${lists.length} of ${maxLists})`}</Text>
+            <Text style={styles.title}>{`Your watchlists (${createdListCount(lists)} of ${maxLists})`}</Text>
             <TouchableOpacity onPress={onClose}>
               <Ionicons name="close-outline" size={24} color={colors.muted} />
             </TouchableOpacity>
@@ -128,7 +128,10 @@ export function WatchlistManager({ visible, onClose, lists, maxLists, activeList
               );
             })}
 
-            {rename.isPending || lists.length >= maxLists ? null : (
+            {/* The caller pads `lists` to the maximum so an empty slot still shows, which makes the array's
+                length the ceiling rather than the number of lists that exist. Counting rows is what leaves
+                the button reachable while prod still has a free slot, and hidden once it has 409'd. */}
+            {rename.isPending || createdListCount(lists) >= maxLists ? null : (
               <TouchableOpacity style={[styles.small, { backgroundColor: colors.brand, alignSelf: "flex-start", marginTop: 16 }]} onPress={onCreate}>
                 <Text style={styles.smallText}>Add a watchlist</Text>
               </TouchableOpacity>

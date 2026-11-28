@@ -18,6 +18,7 @@ import {
 
 const scanner = readFileSync(resolve("apps/mobile/app/scanner.tsx"), "utf8");
 const picker = readFileSync(resolve("apps/mobile/src/components/WatchlistPicker.tsx"), "utf8");
+const manager = readFileSync(resolve("apps/mobile/src/components/WatchlistManager.tsx"), "utf8");
 
 it("reads the exchange and symbol a scan row states, and nothing it does not", () => {
   expect(watchlistTarget("NSE:RELIANCE")).toEqual({ exchange: "NSE", symbol: "RELIANCE" });
@@ -146,4 +147,15 @@ it("writes to one chosen list and withdraws only from a list it has seen", () =>
   expect(picker).toContain("New list, and put it there");
   // Nothing here reaches an order: the sheet's only mutations are the three list writes prod exposes.
   expect(picker).not.toMatch(/usePlaceOrder|ticket|router\.push\("\/trade/);
+});
+
+/**
+ * The manager's create button was unreachable: `(tabs)/watchlist.tsx` pads `lists` to the maximum so an
+ * empty slot still shows a tab, and the button gated on that padded length, so it read "5 of 5" and never
+ * offered a sixth list. Same arithmetic the picker uses, same server field.
+ */
+it("offers a new list from the manager while the server still has a slot", () => {
+  expect(manager).toContain("createdListCount(lists) >= maxLists");
+  expect(manager).toContain("${createdListCount(lists)} of ${maxLists}");
+  expect(manager).not.toContain("lists.length >= maxLists");
 });
