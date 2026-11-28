@@ -49,6 +49,7 @@ const LADDER_ROWS = 5;
  */
 const QUOTE_POLL_FIRST_MS = 3_000;
 const QUOTE_POLL_SETTLED_MS = 15_000;
+const QUOTE_POLL_FIRST_TRIES = 3;
 
 /** The three bodies offered under one stock header. */
 type Segment = "overview" | "chain" | "charts";
@@ -84,7 +85,14 @@ export default function StockScreen() {
   const other = exchange === "NSE" ? "BSE" : exchange === "BSE" ? "NSE" : null;
 
   const { data: rawQuote, isLoading, error, refetch, isFetching } = useEquityQuote(exchange, symbol, symbol.length > 0, {
-    refetchInterval: ({ state }) => (state.data?.ltp ? QUOTE_POLL_SETTLED_MS : QUOTE_POLL_FIRST_MS),
+    // An unpriced read costs an ICICI call every QUOTES_TTL (5 s) on the server, so the quick poll is only
+    // the first few tries; a stock ICICI never prices then settles at 15 s instead of reading it forever.
+    // The chain and chart bodies do not show this quote, so nothing polls it while they are on screen.
+    refetchInterval: ({ state }) => {
+      if (segment !== "overview") return false;
+      if (state.data?.ltp) return QUOTE_POLL_SETTLED_MS;
+      return state.dataUpdateCount + state.errorUpdateCount < QUOTE_POLL_FIRST_TRIES ? QUOTE_POLL_FIRST_MS : QUOTE_POLL_SETTLED_MS;
+    },
   });
   /**
    * Whether the derivatives master the chain picker is built from names this symbol.

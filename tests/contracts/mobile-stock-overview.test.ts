@@ -151,10 +151,13 @@ it("paints the frame from this device's own tick when the read has not answered"
   expect(screen).toContain("if (!liveTick || !liveTick.fresh) return rawQuote;");
 });
 
-it("asks again until a price lands, then leaves the rest to the socket", () => {
+it("asks quickly only a few times for a price, then settles, and never polls behind the chain or chart", () => {
   expect(screen).toContain("const QUOTE_POLL_FIRST_MS = 3_000;");
   expect(screen).toContain("const QUOTE_POLL_SETTLED_MS = 15_000;");
-  expect(screen).toContain("refetchInterval: ({ state }) => (state.data?.ltp ? QUOTE_POLL_SETTLED_MS : QUOTE_POLL_FIRST_MS)");
+  expect(screen).toContain("const QUOTE_POLL_FIRST_TRIES = 3;");
+  // An unpriced stock costs an ICICI read every 5 s on the server; a 3 s poll forever would triple that.
+  expect(screen).toContain('if (segment !== "overview") return false;');
+  expect(screen).toContain("state.dataUpdateCount + state.errorUpdateCount < QUOTE_POLL_FIRST_TRIES ? QUOTE_POLL_FIRST_MS : QUOTE_POLL_SETTLED_MS");
 });
 
 it("names a field the server omitted and the reason a book is short", () => {
