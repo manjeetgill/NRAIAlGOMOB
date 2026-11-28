@@ -320,6 +320,23 @@ export {
 } from "./order-inbox";
 
 export {
+  paperDetail,
+  entryStamp,
+  exitStamp,
+  paperMoney,
+  paperRows,
+  paperSide,
+  paperStatus,
+  paperTotals,
+  paperWarnings,
+  priceNote,
+  type PaperLeg,
+  type PaperTrade,
+  type PaperTradesBody,
+  type PaperTotals,
+} from "./paper-trades";
+
+export {
   brokerConnections,
   connectionState,
   connectionWord,

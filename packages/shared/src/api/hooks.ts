@@ -12,6 +12,7 @@ import { brokerConnections, type BrokerConnection, type ProviderTimestamps } fro
 import { readMfaStatus, type MfaStatus } from "./security";
 import { subscribeSSE, subscribeSSEEvents, type SseSubscription } from "./sse";
 import { liveNotices, type OrderInboxBody, type OrderNotice } from "./order-inbox";
+import type { PaperTradesBody } from "./paper-trades";
 import type { SectorRotationBody } from "./sector-rotation";
 import { quoteStreamCarries } from "./websocket";
 import { Constants } from "../constants";
@@ -288,6 +289,12 @@ export const queryKeys = {
   positions: {
     open: (broker?: string) => ["positions", "open", broker ?? "all"] as const,
     closed: (params?: QueryParams) => ["positions", "closed", params] as const,
+  },
+
+  // The paper book. One key for one read: the route rebuilds every paper ledger it can reach, so a
+  // second cache of the same body would be a second fan-out on the server for nothing.
+  paperTrades: {
+    read: () => ["paper-trades", "current"] as const,
   },
 
   // The whole ICICI account response: funds, holdings and positions arrive in one body, so the
@@ -919,6 +926,33 @@ export function createApiHooks(client: ApiClient, queryClient: QueryClient) {
       queryKey: queryKeys.positions.closed(params),
       queryFn: () => client.get<ClosedPosition[]>("/v1/positions/closed", { params: params as Record<string, string | number | boolean | null | undefined> | undefined }),
       staleTime: 30 * 1000,
+      ...options,
+    });
+  };
+
+  /**
+   * The engine's paper book, exactly as `GET /v1/paper-trades` builds it.
+   *
+   * Read-only by construction: the route's own `format_amount` strings, `null` for a figure the engine could
+   * not work out, and its `warnings`/`failedKinds` for a ledger that did not answer. Nothing on this screen
+   * places, edits or closes a paper trade, so none of the sibling `POST` routes is called.
+   *
+   * The read is deliberately rare. Prod fans this out to every paper ledger the workspace has - up to twelve
+   * readers with their own budgets inside a twelve-second list deadline - and `valuation=current` asks them to
+   * price the open rows from the vendor again. A polling interval would put that cost on the server for a list
+   * nobody is watching, so the phone reads it once per visit, keeps the body for the session, and refreshes
+   * only when the trader pulls the list themselves. Coming back to the app does not re-read it either, and a
+   * failed read is not retried on a timer: three retries of a fan-out this size is thirty-six seconds of work
+   * the route was never asked for. The screen says what failed and offers the pull.
+   */
+  const usePaperTrades = (options?: Omit<UseQueryOptions<PaperTradesBody, ApiError>, "queryKey" | "queryFn">) => {
+    return useQuery({
+      queryKey: queryKeys.paperTrades.read(),
+      queryFn: () => client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "current" } }),
+      staleTime: 30 * 1000,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
       ...options,
     });
   };
@@ -1704,6 +1738,8 @@ export function createApiHooks(client: ApiClient, queryClient: QueryClient) {
     useClosedPositions,
     useIciciAccount,
     readFreshOrders,
+    // Paper book
+    usePaperTrades,
     // Watchlist
     useWatchlist,
     useBuiltinWatchlist,
