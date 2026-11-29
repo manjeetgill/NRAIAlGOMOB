@@ -26,6 +26,8 @@ export interface PaperLeg {
   entryPrice?: string | number | null;
   markPrice?: string | number | null;
   exitPrice?: string | number | null;
+  /** The latest traded price when the server supplied one; only the manual ledgers do. */
+  ltp?: string | number | null;
   /** When this leg was last priced, and the server's own words for how much that price is worth. */
   at?: string | null;
   quality?: string | null;
@@ -135,6 +137,9 @@ export function paperStatus(row: PaperTrade): string {
 export interface PaperTotals {
   net: number;
   netRows: number;
+  /** The gross figures on the same terms: only the rows that carry one, counted beside the sum. */
+  gross: number;
+  grossRows: number;
   open: number;
   rows: number;
 }
@@ -158,15 +163,40 @@ export function priceNote(row: PaperTrade): string {
 }
 
 /**
- * The two sums the paper tab is read for.
+ * The price a one-leg trade was entered at, and what it is worth now.
+ *
+ * The web desk prints these two columns for a single contract and leaves them blank for a basket, which has
+ * no one entry price; the row's detail line already says how many legs it is made of. The same rule holds
+ * here, so both answer null as soon as a row holds more than one leg.
+ *
+ * "Now" is the frozen exit price once the engine has closed the trade, never the last mark it happened to see;
+ * an open trade reads the latest traded price when the server sent one, and otherwise the saved mark. Nothing
+ * is recomputed - each figure is the server's own string read as a number.
+ */
+export function paperEntryPrice(row: PaperTrade): number | null {
+  return row.legs.length === 1 ? paperMoney(row.legs[0]?.entryPrice) : null;
+}
+
+export function paperCurrentPrice(row: PaperTrade): number | null {
+  if (row.legs.length !== 1) return null;
+  const leg = row.legs[0];
+  if (word(row.status).toLowerCase() === "closed") return paperMoney(leg?.exitPrice);
+  return paperMoney(leg?.ltp) ?? paperMoney(leg?.markPrice);
+}
+
+/**
+ * The sums the paper tab is read for.
  *
  * Only rows the engine priced are added, and the counts travel with the figure: a net P&L built from 4 of
  * 26 rows is a different claim than one that reads as the whole book. Nothing here sums a leg - the trade
- * row already carries the server's net figure, charges and all.
+ * row already carries the server's net figure, charges and all. Gross is summed on the same terms, because
+ * it no longer has a column of its own and the card is the only place it is still claimed.
  */
 export function paperTotals(rows: readonly PaperTrade[]): PaperTotals {
   let net = 0;
   let netRows = 0;
+  let gross = 0;
+  let grossRows = 0;
   let open = 0;
   for (const row of rows) {
     const value = paperMoney(row.netPnl);
@@ -174,9 +204,14 @@ export function paperTotals(rows: readonly PaperTrade[]): PaperTotals {
       net += value;
       netRows += 1;
     }
+    const grossValue = paperMoney(row.grossPnl);
+    if (grossValue !== null) {
+      gross += grossValue;
+      grossRows += 1;
+    }
     if (word(row.status).toLowerCase() === "open") open += 1;
   }
-  return { net, netRows, open, rows: rows.length };
+  return { net, netRows, gross, grossRows, open, rows: rows.length };
 }
 
 /**

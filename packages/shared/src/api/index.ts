@@ -330,7 +330,9 @@ export {
 } from "./order-inbox";
 
 export {
+  paperCurrentPrice,
   paperDetail,
+  paperEntryPrice,
   entryStamp,
   exitStamp,
   paperMoney,

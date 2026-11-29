@@ -52,7 +52,9 @@ import {
   markHoldings,
   markPositions,
   nextSort,
+  paperCurrentPrice,
   paperDetail,
+  paperEntryPrice,
   paperMoney,
   paperRows,
   paperSide,
@@ -143,38 +145,30 @@ const HOLDING_COLUMNS: SortColumn<HoldingRow>[] = [
   { key: "today", label: "Today ₹", width: 50, numeric: true, value: (row) => row.todayPnl },
 ];
 
-/** A trade's entry moment as a sortable instant; a row prod never timestamped sorts last, as every empty figure does. */
-const entryTime = (row: PaperTrade): number | null => {
-  const at = Date.parse(row.entryAt ?? "");
-  return Number.isFinite(at) ? at : null;
-};
-
 const netOf = (row: PaperTrade): number | null => paperMoney(row.netPnl);
-const grossOf = (row: PaperTrade): number | null => paperMoney(row.grossPnl);
 
 /**
  * The paper book's columns, all of them read off the trade row rather than built from its legs.
  *
- * A paper trade is often several legs - a covered call, a ratio, a run the engine entered in pieces - and a
- * basket has one entry price the way a stock has one height. The engine's own trade-level figures (net, gross,
- * the charges it estimated) are what it publishes and what a row may claim, so no rupee here is a sum this
- * screen did arithmetic on.
+ * The two prices are the engine's own: the price the trade was entered at, and what it values the row at now -
+ * the mark while it is open, the frozen exit price once it is closed - with the date of each kept as the line
+ * underneath. Only a one-leg row has a single price at either end, so a basket's two price cells stay quiet
+ * and its Trade line already says "3 legs · NIFTY"; this is the same rule the web desk's paper list follows.
  *
  * The widths add up to the 336 dp a 360 dp phone gives a full-width table, so every column keeps the width it
  * was given and none of them is squeezed by `SortableTable`'s fallback. Each one is sized to the widest figure
  * or date it prints: a half-shown date names nothing, so the stamps are "24 Nov" rather than `2026-11-24`. The
  * only line allowed to run past its column is the ledger's own name under the state, whose leading word still
- * says which book the row came from. There is no per-row charge column for the same reason - net beside gross
- * already shows the charges as the gap between them, and "4,300 costs" was the one string that could not fit
- * beside its own figure.
+ * says which book the row came from. Gross has no column: a seventh column cuts the symbol and every price on
+ * a measured 360 dp row, and the web's paper list has no per-row gross either - it is a book figure on the card.
  */
 const PAPER_COLUMNS: SortColumn<PaperTrade>[] = [
-  { key: "trade", label: "Trade", width: 76, value: (row) => row.name },
-  { key: "side", label: "Side", width: 40, value: (row) => paperSide(row) },
+  { key: "trade", label: "Trade", width: 84, value: (row) => row.name },
+  { key: "side", label: "Side", width: 38, value: (row) => paperSide(row) },
   { key: "status", label: "State", width: 58, value: (row) => row.status },
-  { key: "net", label: "Net ₹", width: 52, numeric: true, value: netOf },
-  { key: "gross", label: "Gross ₹", width: 52, numeric: true, value: grossOf },
-  { key: "entered", label: "Entered", width: 58, numeric: true, value: entryTime },
+  { key: "net", label: "Net ₹", width: 48, numeric: true, value: netOf },
+  { key: "entry", label: "Entry ₹", width: 54, numeric: true, value: paperEntryPrice },
+  { key: "current", label: "Current ₹", width: 54, numeric: true, value: paperCurrentPrice },
 ];
 
 export default function PortfolioScreen() {
@@ -419,6 +413,11 @@ export default function PortfolioScreen() {
           <Text style={styles.totalsCoverage}>
             {summary.netRows} of {summary.rows} trades carry a net figure
             {summary.netRows === 0 ? " · the engine has priced none of them" : ""}
+            {summary.grossRows === 0
+              ? ""
+              : summary.grossRows === summary.netRows
+                ? ` · gross ${sumText(summary.gross)} on the same ${summary.grossRows}`
+                : ` · gross ${sumText(summary.gross)} on ${summary.grossRows}`}
           </Text>
           {unpricedWords.length ? (
             <Text style={styles.totalsCoverage}>{`Trades with no figure: ${unpricedWords.join(" · ")}`}</Text>
@@ -571,14 +570,23 @@ export default function PortfolioScreen() {
         const value = paperMoney(item.netPnl);
         return { text: value === null ? "" : sumText(value), style: value === null ? styles.dimValue : pnlStyle(value) };
       }
-      case "gross": {
-        const value = paperMoney(item.grossPnl);
-        return { text: value === null ? "" : sumText(value), style: value === null ? styles.dimValue : pnlStyle(value) };
+      case "entry": {
+        const value = paperEntryPrice(item);
+        return {
+          text: value === null ? "" : priceText(value),
+          // A basket has no one entry price, so its date would qualify a figure it never had.
+          sub: item.legs.length === 1 ? entryStamp(item) : "",
+          style: value === null ? styles.dimValue : undefined,
+        };
       }
-      case "entered": {
-        const opened = entryStamp(item);
-        const closed = exitStamp(item);
-        return { text: opened, sub: closed ? `left ${closed}` : "", style: opened ? undefined : styles.dimValue };
+      case "current": {
+        const value = paperCurrentPrice(item);
+        const left = exitStamp(item);
+        return {
+          text: value === null ? "" : priceText(value),
+          sub: item.legs.length === 1 && left ? `left ${left}` : "",
+          style: value === null ? styles.dimValue : undefined,
+        };
       }
       default:
         return { text: item.name, sub: paperDetail(item) };

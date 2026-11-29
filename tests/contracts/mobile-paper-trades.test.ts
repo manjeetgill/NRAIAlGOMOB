@@ -4,7 +4,9 @@ import { describe, it, expect } from "vitest";
 import {
   entryStamp,
   exitStamp,
+  paperCurrentPrice,
   paperDetail,
+  paperEntryPrice,
   paperMoney,
   paperRows,
   paperSide,
@@ -74,11 +76,21 @@ describe("the money a paper row carries is the engine's", () => {
       trade({ key: "b", netPnl: "-40.00", status: "closed" }),
       trade({ key: "c", netPnl: null }),
     ]);
-    expect(totals).toEqual({ net: 60, netRows: 2, open: 2, rows: 3 });
+    expect(totals).toEqual({ net: 60, netRows: 2, gross: 450, grossRows: 3, open: 2, rows: 3 });
+  });
+
+  it("sums gross on its own terms, because the card is the only place it is still claimed", () => {
+    const totals = paperTotals([
+      trade({ key: "a", grossPnl: "100.00", netPnl: "80.00" }),
+      trade({ key: "b", grossPnl: null, netPnl: null }),
+    ]);
+    expect(totals.gross).toBe(100);
+    expect(totals.grossRows).toBe(1);
+    expect(totals.netRows).toBe(1);
   });
 
   it("reports an empty book as no figures rather than a flat zero", () => {
-    expect(paperTotals([])).toEqual({ net: 0, netRows: 0, open: 0, rows: 0 });
+    expect(paperTotals([])).toEqual({ net: 0, netRows: 0, gross: 0, grossRows: 0, open: 0, rows: 0 });
   });
 });
 
@@ -147,6 +159,42 @@ describe("a row is described by what the engine holds", () => {
   it("says why rows are blank above the table, where a sentence has room", () => {
     expect(portfolio).toContain("priceNote(row)");
     expect(portfolio).toContain("Trades with no figure:");
+  });
+});
+
+describe("a price column claims the engine's price, not one derived here", () => {
+  const leg = (over: Partial<PaperTrade["legs"][number]>) => [{ instrumentId: "x", side: "buy", quantity: 1, ...over }];
+
+  it("reads the entry price the server sent for a one-leg row", () => {
+    expect(paperEntryPrice(trade({ legs: leg({ entryPrice: "84.25" }) }))).toBe(84.25);
+    expect(paperEntryPrice(trade({ legs: leg({ entryPrice: null }) }))).toBeNull();
+  });
+
+  it("prices an open row at the latest traded price, falling back to the saved mark", () => {
+    expect(paperCurrentPrice(trade({ legs: leg({ ltp: "96.10", markPrice: "95.80" }) }))).toBe(96.1);
+    expect(paperCurrentPrice(trade({ legs: leg({ markPrice: "95.80" }) }))).toBe(95.8);
+    expect(paperCurrentPrice(trade({ legs: leg({}) }))).toBeNull();
+  });
+
+  it("freezes a closed row at its exit price rather than the last mark it saw", () => {
+    expect(paperCurrentPrice(trade({ status: "closed", legs: leg({ exitPrice: "2918.75", markPrice: "2930.00" }) })))
+      .toBe(2918.75);
+  });
+
+  it("leaves both cells quiet on a basket, which has no one entry or current price", () => {
+    const legs = [
+      { instrumentId: "a", side: "buy", quantity: 1, entryPrice: "10.00", markPrice: "12.00" },
+      { instrumentId: "b", side: "sell", quantity: 1, entryPrice: "20.00", markPrice: "18.00" },
+    ];
+    expect(paperEntryPrice(trade({ legs }))).toBeNull();
+    expect(paperCurrentPrice(trade({ legs }))).toBeNull();
+  });
+
+  it("draws both columns and keeps gross off the row, where seven columns cannot fit", () => {
+    expect(portfolio).toContain('label: "Entry ₹", width: 54');
+    expect(portfolio).toContain('label: "Current ₹", width: 54');
+    expect(portfolio).toContain("gross ${sumText(summary.gross)} on the same ${summary.grossRows}");
+    expect(portfolio).not.toContain('label: "Gross ₹"');
   });
 });
 
@@ -258,7 +306,7 @@ describe("the paper tab stays out of the live book", () => {
   });
 
   it("exports the reader from the barrel the screens import", () => {
-    for (const name of ["paperRows", "paperSide", "paperDetail", "paperStatus", "paperTotals", "paperWarnings", "paperMoney", "entryStamp", "exitStamp", "priceNote"]) {
+    for (const name of ["paperRows", "paperSide", "paperDetail", "paperStatus", "paperTotals", "paperWarnings", "paperMoney", "paperEntryPrice", "paperCurrentPrice", "entryStamp", "exitStamp", "priceNote"]) {
       expect(barrel).toContain(`${name},`);
     }
     expect(barrel).toContain('} from "./paper-trades";');
