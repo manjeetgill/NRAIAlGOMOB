@@ -24,7 +24,7 @@ const KEPT_COOKIES = ["__Host-nraialgo_python_session", "__Host-nraialgo_python_
 
 export type StoredAccount = { email: string; day: string; signedInAt: number };
 export type Biometry = { available: boolean; label: string };
-export type LockReason = "new_day" | "expired" | "no_biometry" | null;
+export type LockReason = "new_day" | "expired" | "no_biometry" | "opted_out" | "no_session" | null;
 export type UnlockPlan = { canUnlock: boolean; account: StoredAccount | null; reason: LockReason };
 
 /** The finger or face has been accepted during this run, so requests may carry the stored session. */
@@ -98,12 +98,24 @@ export async function unlockPlan(): Promise<UnlockPlan> {
       readBiometry(),
       AsyncStorage.getItem(OPT_OUT_KEY).then((value) => value === "1").catch(() => false),
     ]);
-    if (!session || !account) return { canUnlock: false, account, reason: null };
+    // A phone that never stored an account has nothing to explain; every other dead end is named so the
+    // password screen never asks for a password without saying why the finger is gone.
+    if (!account) return { canUnlock: false, account: null, reason: null };
+    // The switch is the person's own choice and outlives days, so it is named before anything else can
+    // claim the session was lost.
+    if (optedOut) {
+      // The choice outranks the day, but neither an old session nor a phone that lost its biometric may
+      // keep it: those stored strings are dropped exactly as they would be on the unswitched path.
+      if (account.day !== today() || !biometry.available) await clearSession();
+      return { canUnlock: false, account, reason: biometry.available ? "opted_out" : "no_biometry" };
+    }
     if (account.day !== today()) {
       await clearSession();
-      return { canUnlock: false, account, reason: "new_day" };
+      return { canUnlock: false, account, reason: biometry.available ? "new_day" : "no_biometry" };
     }
-    if (optedOut) return { canUnlock: false, account, reason: null };
+    if (!session) {
+      return { canUnlock: false, account, reason: biometry.available ? "no_session" : "no_biometry" };
+    }
     if (!biometry.available) {
       await clearSession();
       return { canUnlock: false, account, reason: "no_biometry" };
