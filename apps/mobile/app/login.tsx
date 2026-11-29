@@ -42,21 +42,20 @@ const BROWSER_BUILD = "Sign-in cannot work in a browser build. Open this app in 
 
 /** Why the fingerprint did not open the app, said before the fields so the ask does not read as a failure. */
 const REASONS: Record<string, string> = {
-  new_day:
-    "It is a new day, so the password is asked for again; {biometryLabel} unlock comes back after this sign-in.",
+  new_day: "It is a new day, so the password is asked for again; one-tap unlock comes back after this sign-in.",
   expired: "This phone's sign-in expired. Enter your password to continue.",
   no_biometry:
     "This phone has no fingerprint or face set up, so the password is asked for each time. Add one in the phone's settings.",
   opted_out:
-    'One-tap unlock is off for this phone. Tick "Use {biometryLabel} on this phone until tomorrow" to turn it back on after sign-in.',
+    'One-tap unlock is off for this phone. Tick "Use fingerprint or face on this phone until tomorrow" to turn it back on after sign-in.',
   no_session:
-    "This phone no longer holds its saved sign-in, so the password is asked for. Sign in with the box ticked to bring {biometryLabel} unlock back.",
+    "This phone no longer holds its saved sign-in, so the password is asked for. Sign in with the box ticked to bring one-tap unlock back.",
 };
 
-function reasonSentence(key: string | undefined, label: string): string | null {
-  // The key arrives from the route, so inherited names like "constructor" must not reach `.replace`.
+function reasonSentence(key: string | undefined): string | null {
+  // The key arrives from the route, so inherited names like "constructor" must not reach the lookup.
   if (!key || !Object.prototype.hasOwnProperty.call(REASONS, key)) return null;
-  return REASONS[key].replace(/\{biometryLabel\}/g, label);
+  return REASONS[key];
 }
 
 /** The server explains refusals in `message`; a transport failure has nothing to say. */
@@ -91,7 +90,6 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [biometryLabel, setBiometryLabel] = useState("fingerprint");
   const [canBiometry, setCanBiometry] = useState(false);
   const [keepBiometry, setKeepBiometry] = useState(true);
 
@@ -103,7 +101,6 @@ export default function LoginScreen() {
       const [account, biometry, storedOptOut] = await Promise.all([readAccount(), readBiometry(), readOptOut()]);
       if (!live) return;
       if (account?.email) setEmail((current) => current || account.email);
-      setBiometryLabel(biometry.label);
       setCanBiometry(biometry.available && Platform.OS !== "web");
       setKeepBiometry(!storedOptOut);
     })();
@@ -168,8 +165,8 @@ export default function LoginScreen() {
 // sign-in is otherwise indistinguishable from a plain password sign-in.
   const contradicted = (reason === "opted_out" && keepBiometry) || (reason === "new_day" && !keepBiometry);
   const notice =
-    (contradicted ? null : reasonSentence(reason, biometryLabel)) ??
-    (!keepBiometry && canBiometry ? reasonSentence("opted_out", biometryLabel) : null);
+    (contradicted ? null : reasonSentence(reason)) ??
+    (!keepBiometry && canBiometry ? reasonSentence("opted_out") : null);
 
   async function handleSubmit() {
     if (inFlight.current || !canSubmit) return;
@@ -343,7 +340,7 @@ export default function LoginScreen() {
             <View style={styles.checkBox}>
               {keepBiometry && <Ionicons name="checkmark" size={12} color={colors.accent} />}
             </View>
-            <Text style={styles.checkText}>Use {biometryLabel} on this phone until tomorrow.</Text>
+            <Text style={styles.checkText}>Use fingerprint or face on this phone until tomorrow.</Text>
           </TouchableOpacity>
         )}
 

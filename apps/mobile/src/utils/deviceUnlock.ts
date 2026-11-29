@@ -23,7 +23,7 @@ const OPT_OUT_KEY = "nraialgo.unlock.opt_out";
 const KEPT_COOKIES = ["__Host-nraialgo_python_session", "__Host-nraialgo_python_mfa"];
 
 export type StoredAccount = { email: string; day: string; signedInAt: number };
-export type Biometry = { available: boolean; label: string };
+export type Biometry = { available: boolean };
 export type LockReason = "new_day" | "expired" | "no_biometry" | "opted_out" | "no_session" | null;
 export type UnlockPlan = { canUnlock: boolean; account: StoredAccount | null; reason: LockReason };
 
@@ -37,24 +37,21 @@ function today(): string {
   return formatISTDate(new Date());
 }
 
-/** Never throws: a build without the biometric module simply reports that this phone cannot unlock. */
+/**
+ * Never throws: a build without the biometric module simply reports that this phone cannot unlock.
+ * No modality name is derived here on purpose: supportedAuthenticationTypesAsync reports the phone's
+ * biometric hardware, not what is enrolled, so every face-capable phone would claim "face".
+ */
 export async function readBiometry(): Promise<Biometry> {
   try {
     const LocalAuthentication = await import("expo-local-authentication");
-    const [hardware, enrolled, types] = await Promise.all([
+    const [hardware, enrolled] = await Promise.all([
       LocalAuthentication.hasHardwareAsync(),
       LocalAuthentication.isEnrolledAsync(),
-      LocalAuthentication.supportedAuthenticationTypesAsync().catch(() => []),
     ]);
-    // AuthenticationType.FACIAL_RECOGNITION. Naming it here rather than importing the enum keeps the whole
-    // module behind the lazy import, so a build without it cannot throw at load time.
-    const face = (types as number[]).includes(2);
-    return {
-      available: hardware === true && enrolled === true,
-      label: face ? "face" : "fingerprint",
-    };
+    return { available: hardware === true && enrolled === true };
   } catch {
-    return { available: false, label: "fingerprint" };
+    return { available: false };
   }
 }
 

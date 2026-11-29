@@ -126,17 +126,27 @@ describe("Cold start asks the finger before the password", () => {
 describe("The unlock screen says the same thing the design agreed", () => {
   const strings = [
     "Unlock",
-    "Unlock with ${label}",
+    "Unlock with ${UNLOCK_LABEL}",
     "signed in with password today at",
     "Use password instead",
-    "Fingerprint not recognised. Nothing was opened.",
+    "Not recognised. Nothing was opened.",
     "Unlock cancelled. The app is still locked.",
-    "Five failed",
+    "Five failed attempts",
     "Your password is not stored on this phone. Only the sign-in session is, and it is deleted the moment the server refuses it.",
   ];
 
   it.each(strings)("shows %s", (text) => {
     expect(unlockScreen).toContain(text);
+  });
+
+  it("names both biometrics instead of guessing one from hardware flags that ignore enrollment", () => {
+    // supportedAuthenticationTypesAsync reports hardware features, so every face-capable phone claimed
+    // "face" even with only a fingerprint enrolled. Nothing may name a single modality again.
+    expect(unlock).not.toMatch(/supportedAuthenticationTypesAsync\(/);
+    expect(unlockScreen).toContain('const UNLOCK_LABEL = "fingerprint or face"');
+    expect(loginScreen).toContain("Use fingerprint or face on this phone until tomorrow.");
+    expect(loginScreen).not.toContain("biometryLabel");
+    expect(unlockScreen).not.toContain("scan-circle-outline");
   });
 
   it("re-checks the session with the server before opening the app", () => {
@@ -167,28 +177,28 @@ describe("The password screen hands the day over to the finger", () => {
   it("prefills the email and explains why the password came back", () => {
     expect(loginScreen).toContain("readAccount()");
     for (const reason of [
-      "It is a new day, so the password is asked for again; fingerprint unlock comes back after this sign-in.",
+      "It is a new day, so the password is asked for again; one-tap unlock comes back after this sign-in.",
       "This phone's sign-in expired. Enter your password to continue.",
       "This phone has no fingerprint or face set up, so the password is asked for each time.",
-      "Use fingerprint on this phone until tomorrow",
+      "Use fingerprint or face on this phone until tomorrow",
     ]) {
-      expect(loginScreen.replace(/\{biometryLabel\}/g, "fingerprint")).toContain(reason);
+      expect(loginScreen).toContain(reason);
     }
   });
 
   it("names the switch when the finger was turned down, instead of looking like a plain sign-in", () => {
     // One unticked box stores an opt-out that outlives days; with no sentence the phone shows the same
     // password form every cold start and the trader has no way to know why the finger never returns.
-    expect(loginScreen.replace(/\{biometryLabel\}/g, "fingerprint")).toContain(
-      'One-tap unlock is off for this phone. Tick "Use fingerprint on this phone until tomorrow" to turn it back on after sign-in.',
+    expect(loginScreen).toContain(
+      'One-tap unlock is off for this phone. Tick "Use fingerprint or face on this phone until tomorrow" to turn it back on after sign-in.',
     );
     expect(unlock).toMatch(/return \{ canUnlock: false, account, reason: biometry\.available \? "opted_out" : "no_biometry" \}/);
     // The sentence is not tied to the ?reason= route: the stored opt-out alone must render it, through the
     // same switch the trader is looking at, so ticking the box removes it instead of contradicting it.
-    expect(loginScreen).toMatch(/!keepBiometry && canBiometry \? reasonSentence\("opted_out", biometryLabel\) : null/);
+    expect(loginScreen).toMatch(/!keepBiometry && canBiometry \? reasonSentence\("opted_out"\) : null/);
     expect(loginScreen).toMatch(/reason === "opted_out" && keepBiometry/);
     // The switch can change while the sentence is on screen: unticking must swap in the opt-out note.
-    expect(loginScreen).toMatch(/contradicted \? null : reasonSentence\(reason, biometryLabel\)/);
+    expect(loginScreen).toMatch(/contradicted \? null : reasonSentence\(reason\)/);
     // A new-day sentence promises the finger back, so it must not outlive an unticked box either.
     expect(loginScreen).toMatch(/reason === "new_day" && !keepBiometry/);
     // The choice must not outrank the session purge: an old session or a phone without biometrics is
@@ -198,8 +208,8 @@ describe("The password screen hands the day over to the finger", () => {
   });
 
   it("says when the saved session is gone, rather than silently asking for the password", () => {
-    expect(loginScreen.replace(/\{biometryLabel\}/g, "fingerprint")).toContain(
-      "This phone no longer holds its saved sign-in, so the password is asked for. Sign in with the box ticked to bring fingerprint unlock back.",
+    expect(loginScreen).toContain(
+      "This phone no longer holds its saved sign-in, so the password is asked for. Sign in with the box ticked to bring one-tap unlock back.",
     );
     expect(unlock).toMatch(/if \(!session\) \{\s*\n\s*return \{ canUnlock: false, account, reason: biometry\.available \? "no_session" : "no_biometry" \}/);
     // A phone that never stored an account still gets a bare form: there is nothing to explain yet.
@@ -226,7 +236,7 @@ describe("The password screen hands the day over to the finger", () => {
     expect(loginScreen).toMatch(/const params = useLocalSearchParams<\{ reason\?: string \| string\[\] \}>/);
     expect(loginScreen).toMatch(/Array\.isArray\(params\.reason\) \? params\.reason\[0\] : params\.reason/);
     expect(loginScreen).toMatch(/\{!!notice && <Text style=\{styles\.reason\}>\{notice\}<\/Text>/);
-    expect(loginScreen).toMatch(/reasonSentence\(reason, biometryLabel\)/);
+    expect(loginScreen).toMatch(/reasonSentence\(reason\)/);
   });
 
   it("keeps the reason through a deep link, which used to drop every query on /login", () => {
