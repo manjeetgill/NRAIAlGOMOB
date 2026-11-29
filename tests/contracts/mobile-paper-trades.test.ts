@@ -150,6 +150,18 @@ describe("a row is described by what the engine holds", () => {
   });
 });
 
+describe("the paper table fits the phone it is drawn on", () => {
+  it("keeps its columns inside the 336 dp a 360 dp screen has, so nothing is squeezed into an ellipsis", () => {
+    const columns = portfolio.slice(
+      portfolio.indexOf("const PAPER_COLUMNS"),
+      portfolio.indexOf("export default function PortfolioScreen"),
+    );
+    const widths = Array.from(columns.matchAll(/width: (\d+)/g)).map((match) => Number(match[1]));
+    expect(widths).toHaveLength(6);
+    expect(widths.reduce((sum, width) => sum + width, 0)).toBeLessThanOrEqual(336);
+  });
+});
+
 describe("dates read as the trader's own session", () => {
   it("says nothing for a row the engine never timestamped", () => {
     expect(entryStamp(trade({ entryAt: null }))).toBe("");
@@ -159,7 +171,9 @@ describe("dates read as the trader's own session", () => {
 
   it("dates a trade opened in an earlier session and times one opened today", () => {
     const older = new Date(Date.now() - 3 * 86_400_000).toISOString();
-    expect(entryStamp(trade({ entryAt: older }))).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // Short enough for the column: an ISO date is ellipsised on every row ("2026-11-…"), which names nothing.
+    expect(entryStamp(trade({ entryAt: older }))).toMatch(/^\d{2} [A-Za-z]{3}$/);
+    expect(exitStamp(trade({ entryAt: older, exitAt: older }))).toMatch(/^\d{2} [A-Za-z]{3}$/);
     expect(entryStamp(trade({ entryAt: new Date().toISOString() }))).not.toBe("");
   });
 });

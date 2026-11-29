@@ -14,7 +14,7 @@
  * zero the engine never claimed.
  */
 
-import { formatIST, formatISTDate, isTodayIST } from "../utils";
+import { formatIST, isTodayIST } from "../utils";
 
 /** One leg of a paper trade. Field names are the server's; a leg carries more, and none of it is rendered. */
 export interface PaperLeg {
@@ -197,17 +197,23 @@ export function paperWarnings(body: PaperTradesBody | undefined | null): string[
  *
  * A row entered today is timed and a row from an earlier session is dated, the same way the broker
  * connection and the basket desk stamp their own ages: a paper book holds trades for weeks, so a column of
- * times would say nothing about which session they belong to.
+ * times would say nothing about which session they belong to. The date is written "24 Nov" rather than
+ * `2026-11-24` because the column that holds it is about fifty dp wide: an ISO date is ellipsised on every
+ * row, and a half-shown date names nothing.
  */
 export function entryStamp(row: PaperTrade): string {
-  const at = word(row.entryAt);
-  if (!at || !Number.isFinite(Date.parse(at))) return "";
-  return isTodayIST(at) ? formatIST(at, { dateStyle: undefined, timeStyle: "short" }) : formatISTDate(at);
+  return stamp(row.entryAt);
 }
 
 /** When it was closed, or empty while the engine still holds it. */
 export function exitStamp(row: PaperTrade): string {
-  const at = word(row.exitAt);
+  return stamp(row.exitAt);
+}
+
+function stamp(value: unknown): string {
+  const at = word(value);
   if (!at || !Number.isFinite(Date.parse(at))) return "";
-  return isTodayIST(at) ? formatIST(at, { dateStyle: undefined, timeStyle: "short" }) : formatISTDate(at);
+  return isTodayIST(at)
+    ? formatIST(at, { dateStyle: undefined, timeStyle: "short" })
+    : formatIST(at, { dateStyle: undefined, timeStyle: undefined, month: "short", day: "2-digit" });
 }
