@@ -159,14 +159,22 @@ const grossOf = (row: PaperTrade): number | null => paperMoney(row.grossPnl);
  * basket has one entry price the way a stock has one height. The engine's own trade-level figures (net, gross,
  * the charges it estimated) are what it publishes and what a row may claim, so no rupee here is a sum this
  * screen did arithmetic on.
+ *
+ * The widths add up to the 336 dp a 360 dp phone gives a full-width table, so every column keeps the width it
+ * was given and none of them is squeezed by `SortableTable`'s fallback. Each one is sized to the widest figure
+ * or date it prints: a half-shown date names nothing, so the stamps are "24 Nov" rather than `2026-11-24`. The
+ * only line allowed to run past its column is the ledger's own name under the state, whose leading word still
+ * says which book the row came from. There is no per-row charge column for the same reason - net beside gross
+ * already shows the charges as the gap between them, and "4,300 costs" was the one string that could not fit
+ * beside its own figure.
  */
 const PAPER_COLUMNS: SortColumn<PaperTrade>[] = [
-  { key: "trade", label: "Trade", width: 84, value: (row) => row.name },
-  { key: "side", label: "Side", width: 44, value: (row) => paperSide(row) },
-  { key: "status", label: "State", width: 46, value: (row) => row.status },
-  { key: "net", label: "Net ₹", width: 54, numeric: true, value: netOf },
-  { key: "gross", label: "Gross ₹", width: 54, numeric: true, value: grossOf },
-  { key: "entered", label: "Entered", width: 54, numeric: true, value: entryTime },
+  { key: "trade", label: "Trade", width: 76, value: (row) => row.name },
+  { key: "side", label: "Side", width: 40, value: (row) => paperSide(row) },
+  { key: "status", label: "State", width: 58, value: (row) => row.status },
+  { key: "net", label: "Net ₹", width: 52, numeric: true, value: netOf },
+  { key: "gross", label: "Gross ₹", width: 52, numeric: true, value: grossOf },
+  { key: "entered", label: "Entered", width: 58, numeric: true, value: entryTime },
 ];
 
 export default function PortfolioScreen() {
@@ -448,12 +456,13 @@ export default function PortfolioScreen() {
   );
 
   /** A filter that matched nothing says so with the words that were typed and the rows it searched, so a
-   *  narrowed book never reads as a flat one. Nothing here changes the broker's book; only the view did. */
-  const noMatch = (noun: string, searched: number) => (
+   *  narrowed book never reads as a flat one. Nothing here changes the book itself; only the view did - and
+   *  which book that is has to come from the caller, because a paper row never reached the broker. */
+  const noMatch = (noun: string, searched: number, unchanged: string) => (
     <View style={[styles.empty, { flex: 1 }]}>
       <Text style={styles.emptyText}>
         {`No ${noun} in this book matches “${query.trim()}”.`}
-        {`\n${searched} ${noun}${searched === 1 ? "" : "s"} searched · the book at the broker is unchanged.`}
+        {`\n${searched} ${noun}${searched === 1 ? "" : "s"} searched · ${unchanged}`}
       </Text>
       <TouchableOpacity style={styles.retry} onPress={() => setQuery("")}>
         <Text style={styles.retryText}>Clear the filter</Text>
@@ -560,14 +569,7 @@ export default function PortfolioScreen() {
         return { text: paperStatus(item), sub: item.source };
       case "net": {
         const value = paperMoney(item.netPnl);
-        const costs = paperMoney(item.costs);
-        return {
-          text: value === null ? "" : sumText(value),
-          style: value === null ? styles.dimValue : pnlStyle(value),
-          // The engine's net figure is after the charges it estimated for the round trip, so the row names
-          // what was taken off rather than letting a smaller number read as a better trade.
-          sub: costs === null || costs === 0 ? "" : `${formatNumber(Math.abs(costs), 0)} costs`,
-        };
+        return { text: value === null ? "" : sumText(value), style: value === null ? styles.dimValue : pnlStyle(value) };
       }
       case "gross": {
         const value = paperMoney(item.grossPnl);
@@ -618,7 +620,7 @@ export default function PortfolioScreen() {
       );
     }
 
-    if (positionRows.length === 0) return noMatch("position", positions.length);
+    if (positionRows.length === 0) return noMatch("position", positions.length, "the book at the broker is unchanged.");
 
     return (
       <>
@@ -673,7 +675,7 @@ export default function PortfolioScreen() {
       );
     }
 
-    if (holdingRows.length === 0) return noMatch("holding", holdings.length);
+    if (holdingRows.length === 0) return noMatch("holding", holdings.length, "the book at the broker is unchanged.");
 
     return (
       <>
@@ -740,7 +742,9 @@ export default function PortfolioScreen() {
       );
     }
 
-    if (paperList.length === 0) return noMatch("paper trade", prodPaper.length);
+    // A paper trade is the engine's record, not a broker row: the sentence under the count must not claim
+    // anything was left untouched at ICICI, because none of these rows ever reached it.
+    if (paperList.length === 0) return noMatch("paper trade", prodPaper.length, "the paper book is unchanged.");
 
     return (
       <>
