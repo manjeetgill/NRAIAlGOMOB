@@ -27,9 +27,10 @@ export default function Index() {
   // A stored session outranks the hydrated user record: that record is only what this phone last *believed*,
   // and showing its screens before the finger has passed would put positions on screen with no sign-in.
   if (plan.canUnlock) return <Redirect href="/unlock" />;
-  // A reason means this phone held today's session and can no longer use it, so the record's "signed in" is
-  // already known to be stale. Sending the reason is what puts the sentence about the new day on the screen
-  // the trader actually lands on, instead of a cached tab that 401s a moment later.
+  // A reason means one-tap unlock cannot open this phone (a new day, an expired or missing session, no
+  // biometric, or a stored opt-out), so the record's "signed in" is already known to be stale. Sending the
+  // reason is what puts the sentence on the screen the trader actually lands on, instead of a cached tab
+  // that 401s a moment later.
   if (plan.reason) return <Redirect href={`/login?reason=${plan.reason}`} />;
   return <Redirect href={isAuthenticated ? "/(tabs)/watchlist" : "/login"} />;
 }

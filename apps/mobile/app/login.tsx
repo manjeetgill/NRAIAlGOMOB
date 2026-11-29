@@ -42,11 +42,22 @@ const BROWSER_BUILD = "Sign-in cannot work in a browser build. Open this app in 
 
 /** Why the fingerprint did not open the app, said before the fields so the ask does not read as a failure. */
 const REASONS: Record<string, string> = {
-  new_day: "It is a new day, so the password is asked for again. Fingerprint unlock comes back after this sign-in.",
+  new_day:
+    "It is a new day, so the password is asked for again; {biometryLabel} unlock comes back after this sign-in.",
   expired: "This phone's sign-in expired. Enter your password to continue.",
   no_biometry:
-    "This phone has no fingerprint or face set up, so the password is asked for each time. Add one in the phone's settings and it will be used from the next sign-in.",
+    "This phone has no fingerprint or face set up, so the password is asked for each time. Add one in the phone's settings.",
+  opted_out:
+    'One-tap unlock is off for this phone. Tick "Use {biometryLabel} on this phone until tomorrow" to turn it back on after sign-in.',
+  no_session:
+    "This phone no longer holds its saved sign-in, so the password is asked for. Sign in with the box ticked to bring {biometryLabel} unlock back.",
 };
+
+function reasonSentence(key: string | undefined, label: string): string | null {
+  // The key arrives from the route, so inherited names like "constructor" must not reach `.replace`.
+  if (!key || !Object.prototype.hasOwnProperty.call(REASONS, key)) return null;
+  return REASONS[key].replace(/\{biometryLabel\}/g, label);
+}
 
 /** The server explains refusals in `message`; a transport failure has nothing to say. */
 function reasonFor(caught: unknown): string {
@@ -68,7 +79,9 @@ export default function LoginScreen() {
   const { resolvedTheme } = useTheme();
   const { useLogin } = useApi();
   const login = useLogin({ retry: 0 });
-  const { reason } = useLocalSearchParams<{ reason?: string }>();
+  // A repeated query (reason=a&reason=b) arrives as an array; only a single string can name a sentence.
+  const params = useLocalSearchParams<{ reason?: string | string[] }>();
+  const reason = Array.isArray(params.reason) ? params.reason[0] : params.reason;
   const inFlight = useRef(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -87,12 +100,12 @@ export default function LoginScreen() {
   useEffect(() => {
     let live = true;
     (async () => {
-      const [account, biometry, optedOut] = await Promise.all([readAccount(), readBiometry(), readOptOut()]);
+      const [account, biometry, storedOptOut] = await Promise.all([readAccount(), readBiometry(), readOptOut()]);
       if (!live) return;
       if (account?.email) setEmail((current) => current || account.email);
       setBiometryLabel(biometry.label);
       setCanBiometry(biometry.available && Platform.OS !== "web");
-      setKeepBiometry(!optedOut);
+      setKeepBiometry(!storedOptOut);
     })();
     return () => {
       live = false;
@@ -149,6 +162,14 @@ export default function LoginScreen() {
   const canSubmit = email.trim().length > 0 && password.length > 0 && (!factorRequired || codeReady);
   // A dimmed "Sign in" while the server waits for a code reads as a refusal.
   const waitingForCode = factorRequired && !codeReady;
+  // The route's reason wins unless the switch beside it now says otherwise: an opt-out sentence must not
+// sit next to a ticked box, and a new-day sentence must not promise the finger back while the box is
+// unticked. Otherwise a stored opt-out is stated on its own, because one unticked box during an earlier
+// sign-in is otherwise indistinguishable from a plain password sign-in.
+  const contradicted = (reason === "opted_out" && keepBiometry) || (reason === "new_day" && !keepBiometry);
+  const notice =
+    (contradicted ? null : reasonSentence(reason, biometryLabel)) ??
+    (!keepBiometry && canBiometry ? reasonSentence("opted_out", biometryLabel) : null);
 
   async function handleSubmit() {
     if (inFlight.current || !canSubmit) return;
@@ -216,7 +237,7 @@ export default function LoginScreen() {
         <Text style={styles.brand}>MyAlgoDesk</Text>
         <Text style={styles.sub}>Sign in</Text>
 
-        {!!reason && !!REASONS[reason] && <Text style={styles.reason}>{REASONS[reason]}</Text>}
+        {!!notice && <Text style={styles.reason}>{notice}</Text>}
 
         <View style={styles.field}>
           <Text style={styles.label}>Email</Text>
