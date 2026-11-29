@@ -17,14 +17,14 @@ import {
   authenticate,
   clearSession,
   markUnlocked,
-  readBiometry,
   unlockPlan,
   type LockReason,
 } from "@/utils/deviceUnlock";
 
 const CANCELLED = "Unlock cancelled. The app is still locked.";
-const NOT_RECOGNISED = "Fingerprint not recognised. Nothing was opened.";
-const LOCKED_OUT = "Five failed {noun} lock the stored session on this phone. Signing in with password restores it.";
+const NOT_RECOGNISED = "Not recognised. Nothing was opened.";
+const LOCKED_OUT = "Five failed attempts lock the stored session on this phone. Signing in with password restores it.";
+const UNLOCK_LABEL = "fingerprint or face";
 const PASSWORD_FOOTNOTE =
   "Your password is not stored on this phone. Only the sign-in session is, and it is deleted the moment the server refuses it.";
 
@@ -46,7 +46,6 @@ export default function UnlockScreen() {
   const { resolvedTheme } = useTheme();
   const inFlight = useRef(false);
   const [account, setAccount] = useState<{ email: string; signedInAt: number } | null>(null);
-  const [label, setLabel] = useState("fingerprint");
   const [message, setMessage] = useState<string | null>(null);
   const [phase, setPhase] = useState<"idle" | "checking">("idle");
   const [spent, setSpent] = useState(false);
@@ -55,7 +54,7 @@ export default function UnlockScreen() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [plan, biometry] = await Promise.all([unlockPlan(), readBiometry()]);
+      const plan = await unlockPlan();
       if (cancelled) return;
       // A missing session, a rolled-over day or a phone that cannot do biometrics belongs on the password
       // screen, which is told why so the request does not read as a failure.
@@ -64,7 +63,6 @@ export default function UnlockScreen() {
         return;
       }
       setAccount({ email: plan.account.email, signedInAt: plan.account.signedInAt });
-      setLabel(biometry.label);
       setResolved(true);
     })();
     return () => {
@@ -102,8 +100,6 @@ export default function UnlockScreen() {
       borderTopColor: colors.border, paddingTop: 12, lineHeight: 17 },
   });
 
-  const noun = label === "face" ? "face scans" : "fingerprints";
-
   async function handleUnlock() {
     if (inFlight.current || !account) return;
     inFlight.current = true;
@@ -123,7 +119,7 @@ export default function UnlockScreen() {
       if (outcome.why === "locked") {
         await clearSession();
         setSpent(true);
-        setMessage(LOCKED_OUT.replace("{noun}", noun));
+        setMessage(LOCKED_OUT);
         return;
       }
       setMessage(outcome.why === "cancel" ? CANCELLED : NOT_RECOGNISED);
@@ -157,7 +153,7 @@ export default function UnlockScreen() {
 
       <View style={styles.ring}>
         <Ionicons
-          name={label === "face" ? "scan-circle-outline" : "finger-print"}
+          name="finger-print"
           size={38}
           color={message ? colors.errorText : colors.accent}
         />
@@ -170,7 +166,11 @@ export default function UnlockScreen() {
       {!spent && (
         <TouchableOpacity style={styles.button} onPress={handleUnlock} disabled={phase === "checking"}>
           <Text style={styles.buttonText}>
-            {phase === "checking" ? "Checking sign-in…" : message ? `Try ${label} again` : `Unlock with ${label}`}
+            {phase === "checking"
+              ? "Checking sign-in…"
+              : message
+                ? `Try ${UNLOCK_LABEL} again`
+                : `Unlock with ${UNLOCK_LABEL}`}
           </Text>
         </TouchableOpacity>
       )}
@@ -186,7 +186,7 @@ export default function UnlockScreen() {
       )}
 
       <Text style={styles.note}>
-        {message && !spent ? LOCKED_OUT.replace("{noun}", noun) : PASSWORD_FOOTNOTE}
+        {message && !spent ? LOCKED_OUT : PASSWORD_FOOTNOTE}
       </Text>
     </ScrollView>
   );
