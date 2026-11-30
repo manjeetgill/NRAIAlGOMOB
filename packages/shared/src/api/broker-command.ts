@@ -39,11 +39,11 @@ export interface CommandIn {
   changes?: CommandChanges;
 }
 
-/** The row prod answers, narrowed to what the screen reads. */
+/** The row prod answers, narrowed to what the screen reads. Prod's view keeps snake_case keys. */
 export interface BrokerCommand {
   id: string;
   action: "cancel" | "modify";
-  brokerOrderId: string;
+  broker_order_id: string;
   state: CommandState;
   message: string | null;
 }
@@ -51,8 +51,11 @@ export interface BrokerCommand {
 /** States the worker has finished with; `requested` and `sending` still have an answer coming. */
 export const SETTLED_STATES: readonly CommandState[] = ["sent", "rejected", "failed", "unknown"];
 
-/** The worker sends within about a second, so one read a second for this long is ICICI's whole answer. */
-export const COMMAND_WAIT_TRIES = 30;
+/**
+ * One read a second for this long. Prod gives ICICI 30 s per call plus up to 1 s before the worker picks the
+ * command up, so 40 reads outlast a slow but answered call.
+ */
+export const COMMAND_WAIT_TRIES = 40;
 
 /** The exchanges the route accepts, and the id shape ICICI stamps. Both are prod's own constraints. */
 const EXCHANGES = new Set(["NSE", "NFO", "BSE", "BFO"]);
@@ -170,6 +173,6 @@ export function commandOutcome(command: BrokerCommand, verb: string): string {
     case "sent": return command.message ? `ICICI: ${command.message}` : `ICICI accepted the ${verb}.`;
     case "rejected": case "failed": return command.message ?? `ICICI did not accept the ${verb}.`;
     case "unknown": return command.message ?? `ICICI's reply to the ${verb} was not received. Read the book below; it was not sent again.`;
-    default: return `Sending the ${verb} to ICICI…`;
+    default: return `ICICI has not answered the ${verb} yet and it is still being sent. Read the book below before pressing again.`;
   }
 }

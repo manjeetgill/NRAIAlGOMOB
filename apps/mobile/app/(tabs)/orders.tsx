@@ -15,10 +15,10 @@ import { formatRupees, formatNumber } from "@nraialgo/shared/utils";
 import { useApi } from "@/hooks/useApi";
 import { newClientId } from "@nraialgo/shared/hooks";
 import {
-  GTT_REFUSED_REASON, INTENT_WINDOW, SETTLED_STATES, amendTarget, cancelDecision, cancelLegs, changesOf, commandIn,
+  GTT_REFUSED_REASON, INTENT_WINDOW, amendTarget, cancelDecision, cancelLegs, changesOf, commandIn,
   commandOutcome, commandTarget, gttCancelState, iciciAccountSection, iciciOrders, modifyProblem,
   queryKeys,
-  type BrokerCommand, type BrokerOrder, type CancelLeg, type CommandTarget, type GttOrder,
+  type BrokerCommand, type BrokerOrder, type CancelLeg, type CommandIn, type CommandTarget, type GttOrder,
   type ModifyDraft, type OrderIntent,
 } from "@nraialgo/shared/api";
 
@@ -300,14 +300,15 @@ export default function OrdersScreen() {
     change: "The change was not sent. The order stands as ICICI has it. Read the book before trying again.",
   };
   const sendCommand = useBrokerOrderCommand({
-    onSuccess: (answer: BrokerCommand) => {
+    onSuccess: (answer: BrokerCommand, body: CommandIn) => {
       const verb = answer.action === "cancel" ? "cancel" : "change";
-      setCommandNote(prev => ({ ...prev, [answer.brokerOrderId]: { text: commandOutcome(answer, verb), held: answer.state === "sent" } }));
+      setCommandNote(prev => ({ ...prev, [body.brokerOrderId]: { text: commandOutcome(answer, verb), held: answer.state === "sent" } }));
       if (answer.state === "sent") setSheet(null);
       // A settled refusal keeps the sheet open with the number that failed in front of the trader, so ICICI's
       // own sentence is printed inside it rather than only on the card it covers — a reason read behind a modal
-      // is a reason that gets pressed through. A reply still on its way is not a refusal, so it says nothing here.
-      else if (SETTLED_STATES.includes(answer.state)) setCancelError(commandOutcome(answer, verb));
+      // is a reason that gets pressed through. A reply still on its way after the wait is said too, so the
+      // trader knows a second press would be refused while the first is being sent.
+      else setCancelError(commandOutcome(answer, verb));
     },
     onError: (error) => setCancelError(error.message || commandFallback[lastVerb.current]),
   });

@@ -113,7 +113,7 @@ describe("The command body is the web desk's body", () => {
 });
 
 describe("ICICI's answer is printed as the answer, not as a 202", () => {
-  const command = (over = {}) => ({ id: "x", action: "cancel", brokerOrderId: "9001", state: "sent", message: null, ...over });
+  const command = (over = {}) => ({ id: "x", action: "cancel", broker_order_id: "9001", state: "sent", message: null, ...over });
 
   it("prefers the broker's own sentence wherever it has one", () => {
     expect(commandOutcome(command({ message: "Order modified" }) as never, "change")).toBe("ICICI: Order modified");
@@ -125,12 +125,12 @@ describe("ICICI's answer is printed as the answer, not as a 202", () => {
     expect(commandOutcome(command() as never, "cancel")).toBe("ICICI accepted the cancel.");
     expect(commandOutcome(command({ state: "failed" }) as never, "change")).toBe("ICICI did not accept the change.");
     expect(commandOutcome(command({ state: "unknown" }) as never, "cancel")).toContain("it was not sent again");
-    expect(commandOutcome(command({ state: "sending" }) as never, "change")).toBe("Sending the change to ICICI…");
+    expect(commandOutcome(command({ state: "sending" }) as never, "change")).toBe("ICICI has not answered the change yet and it is still being sent. Read the book below before pressing again.");
   });
 
   it("treats only the finished states as settled", () => {
     expect(SETTLED_STATES).toEqual(["sent", "rejected", "failed", "unknown"]);
-    expect(COMMAND_WAIT_TRIES).toBe(30);
+    expect(COMMAND_WAIT_TRIES).toBe(40);
   });
 });
 
@@ -193,7 +193,7 @@ describe("The Orders card sends the change and prints the reply", () => {
   it("keeps ICICI's reply on the card after the sheet closes", () => {
     // The book re-reads a moment later, but only the reply tells the trader that a change they pressed was
     // refused; without it a refusal reads as a change that held.
-    expect(screen).toContain("setCommandNote(prev => ({ ...prev, [answer.brokerOrderId]: { text: commandOutcome(answer, verb), held: answer.state === \"sent\" } }))");
+    expect(screen).toContain("setCommandNote(prev => ({ ...prev, [body.brokerOrderId]: { text: commandOutcome(answer, verb), held: answer.state === \"sent\" } }))");
     expect(screen).toContain("if (answer.state === \"sent\") setSheet(null);");
     expect(screen).toContain("note.held ? styles.noteGood : styles.noteBad");
   });
@@ -202,7 +202,7 @@ describe("The Orders card sends the change and prints the reply", () => {
     // The refused numbers are on screen and the sheet stays up, so the sentence has to be in it: a reason read
     // behind a modal is a reason the trader presses through. A reply still on its way is not a refusal, so an
     // unsettled state says nothing here rather than dressing a wait up as a failure.
-    expect(screen).toContain("else if (SETTLED_STATES.includes(answer.state)) setCancelError(commandOutcome(answer, verb));");
+    expect(screen).toContain("else setCancelError(commandOutcome(answer, verb));");
     expect(screen).toContain("{cancelError ? <Text style={styles.alert}>{cancelError}</Text> : null}");
   });
 
