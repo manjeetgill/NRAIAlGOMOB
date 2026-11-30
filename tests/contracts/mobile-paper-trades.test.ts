@@ -246,30 +246,35 @@ describe("the body is read as sent, and a ledger that failed is not a silent gap
   });
 });
 
-describe("the book is read in two phases, and neither one is a poll", () => {
-  it("asks the route's own parameter for the stored rows and then the priced ones", () => {
-    expect(hooks).toContain('client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "stored" } })');
+describe("the book is read priced, once, and never on a timer", () => {
+  it("asks the route's own parameter for the priced rows and nothing else", () => {
     expect(hooks).toContain('client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "current" }, timeout: null })');
-    expect(hooks).toContain("queryKey: queryKeys.paperTrades.stored()");
     expect(hooks).toContain("queryKey: queryKeys.paperTrades.current()");
-    // Two bodies, one on screen: the priced rows replace the stored ones only once they have actually answered.
-    expect(hooks).toContain("const shown = priced.data ? priced : stored;");
+    // The stored phase answered in the time a database read takes, and it had no net and no current price on
+    // any open trade to show for it. It is not read, and its cache key is gone with it.
+    expect(hooks).not.toContain('valuation: "stored"');
+    expect(hooks).not.toContain("queryKeys.paperTrades.stored");
   });
 
-  it("refuses to put either fan-out on a timer, a focus change or a retry loop", () => {
-    const hook = hooks.slice(hooks.indexOf("const usePaperTrades"), hooks.indexOf("const usePaperTrades") + 2000);
+  it("refuses to put the fan-out on a timer, a focus change or a retry loop", () => {
+    const hook = hooks.slice(hooks.indexOf("const usePaperTrades"), hooks.indexOf("const usePaperTrades") + 1200);
     expect(hook).toContain("refetchInterval: false");
     expect(hook).toContain("refetchOnWindowFocus: false");
     expect(hook).toContain("retry: false");
-    // Both phases take the same rules; a flag set for one of them is a poll left running on the other.
-    expect(hook.match(/\.\.\.once,/g)).toHaveLength(2);
+    expect(hook).toContain("timeout: null");
   });
 
-  it("counts a failed read only when neither phase produced rows", () => {
+  it("shows a waiting screen instead of an unpriced book, and says nothing about phases", () => {
     // The old failure was the tab blanking a book it had already painted because the price pass timed out.
-    expect(hooks).toContain("isError: !stored.isPending && !priced.isPending && stored.isError && priced.isError");
-    expect(hooks).toContain("awaitingPrices: !priced.data && (priced.isPending || priced.isFetching)");
-    expect(portfolio).toContain("{paperPriceNote}");
+    // The answer is not to paint a half-book while it runs: rows arrive priced or they do not arrive.
+    expect(portfolio).toContain("if (paperRead.isPending)");
+    expect(portfolio).toContain("Reading the paper book and its current prices…");
+    expect(portfolio).not.toContain("paperPriceNote");
+    expect(portfolio).not.toContain("awaitingPrices");
+    expect(portfolio).not.toContain("pricesFailed");
+    // Prod's own reasons for a row it could not price even now still go on screen.
+    expect(portfolio).toContain("Trades with no figure:");
+    expect(portfolio).toContain("warningLines(paperNotes)");
   });
 });
 

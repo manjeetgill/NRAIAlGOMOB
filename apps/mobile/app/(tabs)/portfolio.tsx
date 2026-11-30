@@ -26,9 +26,9 @@
  * than mixing into them, because the positions and holdings the broker named must never share a row list with
  * a trade the broker never saw.
  *
- * The book arrives in two passes, because one of them is slow: the engine's stored figures first, then the
- * vendor's current prices whenever prod finishes pricing them. The rows the trader came for are readable
- * while the prices are still on the way, and the line above the table says which of the two is on screen.
+ * The book arrives priced or it does not arrive. Prod's route can also answer from the engine's stored rows
+ * alone, but those rows carry no net and no current price on an open trade, which is the one thing a paper
+ * book has to say about itself, so the tab waits for the priced read behind its own loading screen.
  */
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -192,8 +192,8 @@ export default function PortfolioScreen() {
 
   // The engine's paper book, asked for only while its own tab is on screen. Prod rebuilds that body from every
   // paper ledger the workspace has, so neither a background poll nor a return to the app reads it: the trader
-  // opening the tab does, and pulling to refresh does. The read comes back in two phases - stored figures, then
-  // the priced body, which the server is under no time limit to finish - and the tab waits for the first.
+  // opening the tab does, and pulling to refresh does. The one read is the priced one, and the server is under
+  // no time limit to finish it, so the tab waits rather than showing rows the engine has not valued.
   const paperRead = usePaperTrades({ enabled: focused && tab === "paper" });
   const prodPaper = useMemo(() => paperRows(paperRead.data), [paperRead.data]);
   const paperNotes = useMemo(() => paperWarnings(paperRead.data), [paperRead.data]);
@@ -445,23 +445,6 @@ export default function PortfolioScreen() {
       ))}
     </View>
   ));
-
-  /**
-   * The one thing about this book the phone, not prod, has to say: the rows are here but their current prices
-   * are not, because the price pass is still running or came back with nothing. Without this line a trade
-   * shown without a figure reads as the engine valuing it at nothing, which is a different claim entirely.
-   */
-  const paperPriceNote = paperRead.awaitingPrices ? (
-    <Text style={styles.warn}>
-      Current prices are still being read; until they arrive, the book below shows only the prices the engine
-      already had.
-    </Text>
-  ) : paperRead.pricesFailed ? (
-    <Text style={styles.warn}>
-      Current prices could not be read; the book below shows only the prices the engine already had. Pull to
-      refresh to try again.
-    </Text>
-  ) : null;
 
   // Prod's own words still label a list that has nothing in it, and the phone's own copy still has to say
   // when it is the thing on screen. Neither ever replaces rows that arrived.
@@ -734,15 +717,17 @@ export default function PortfolioScreen() {
   };
 
   /**
-   * The paper book. Read-only in the fullest sense the phone can offer: no row is pressable, so no tap here
-   * can reach a ticket, and the routes that open, edit or close a paper trade are never called.
+   * The paper book, and the only version of it this screen paints is the priced one.
+   *
+   * Read-only in the fullest sense the phone can offer: no row is pressable, so no tap here can reach a ticket,
+   * and the routes that open, edit or close a paper trade are never called.
    */
   const renderPaper = () => {
     if (paperRead.isPending) {
       return (
         <View style={[styles.container, styles.loading]}>
           <ActivityIndicator size="large" color={resolvedTheme === "dark" ? "#38bdf8" : "#0284c7"} />
-          <Text style={[styles.emptyText, { marginTop: 12 }]}>Reading the paper book…</Text>
+          <Text style={[styles.emptyText, { marginTop: 12 }]}>Reading the paper book and its current prices…</Text>
         </View>
       );
     }
@@ -779,7 +764,6 @@ export default function PortfolioScreen() {
     return (
       <>
         {warningLines(paperNotes)}
-        {paperPriceNote}
         {paperTotalsCard(paperSummary)}
         {paperList.length < prodPaper.length ? (
           <Text style={styles.filterNote}>
