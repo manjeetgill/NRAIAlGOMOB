@@ -30,6 +30,7 @@ import {
   iciciAccountSection,
   ladderUnderlying,
   legValue,
+  narrowToBook,
   openLiveBaskets,
   payoffExpiries,
   payoffFigures,
@@ -118,7 +119,10 @@ export default function BasketDesk({ onAdjust }: Props) {
     // account holds - `deskList` keeps every basket until the book actually answers.
     const answered = state.kind === "ready" || state.kind === "stale";
     const { listed, emptied } = deskList(openLiveBaskets(data?.baskets ?? []), positions.data ?? [], answered);
-    return { ...withBookMarks(listed, positions.data ?? []), emptied };
+    // Each card is then weighed leg by leg against the same book, so the curve, the lots the trader is
+    // offered and the basket handed to the Builder all describe what the broker still holds.
+    const narrowed = listed.map(basket => narrowToBook(basket, positions.data ?? [], answered));
+    return { ...withBookMarks(narrowed, positions.data ?? []), emptied };
   }, [data, positions.data, account]);
   // Open legs tick from the live price socket between /v1/baskets reads (stream first, REST as the
   // safety net); a leg without a canonical id keeps the read's mark.
