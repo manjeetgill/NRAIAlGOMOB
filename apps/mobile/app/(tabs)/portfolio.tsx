@@ -446,23 +446,6 @@ export default function PortfolioScreen() {
     </View>
   ));
 
-  /**
-   * The one thing about this book the phone, not prod, has to say: the rows are here but their current prices
-   * are not, because the price pass is still running or came back with nothing. Without this line a trade
-   * shown without a figure reads as the engine valuing it at nothing, which is a different claim entirely.
-   */
-  const paperPriceNote = paperRead.awaitingPrices ? (
-    <Text style={styles.warn}>
-      Current prices are still being read; until they arrive, the book below shows only the prices the engine
-      already had.
-    </Text>
-  ) : paperRead.pricesFailed ? (
-    <Text style={styles.warn}>
-      Current prices could not be read; the book below shows only the prices the engine already had. Pull to
-      refresh to try again.
-    </Text>
-  ) : null;
-
   // Prod's own words still label a list that has nothing in it, and the phone's own copy still has to say
   // when it is the thing on screen. Neither ever replaces rows that arrived.
   const notice = (state: { kind: string; reason: string | null }, noun: string) => (
@@ -734,15 +717,17 @@ export default function PortfolioScreen() {
   };
 
   /**
-   * The paper book. Read-only in the fullest sense the phone can offer: no row is pressable, so no tap here
-   * can reach a ticket, and the routes that open, edit or close a paper trade are never called.
+   * The paper book, and the only version of it this screen paints is the priced one.
+   *
+   * Read-only in the fullest sense the phone can offer: no row is pressable, so no tap here can reach a ticket,
+   * and the routes that open, edit or close a paper trade are never called.
    */
   const renderPaper = () => {
     if (paperRead.isPending) {
       return (
         <View style={[styles.container, styles.loading]}>
           <ActivityIndicator size="large" color={resolvedTheme === "dark" ? "#38bdf8" : "#0284c7"} />
-          <Text style={[styles.emptyText, { marginTop: 12 }]}>Reading the paper book…</Text>
+          <Text style={[styles.emptyText, { marginTop: 12 }]}>Reading the paper book and its current prices…</Text>
         </View>
       );
     }
@@ -779,7 +764,6 @@ export default function PortfolioScreen() {
     return (
       <>
         {warningLines(paperNotes)}
-        {paperPriceNote}
         {paperTotalsCard(paperSummary)}
         {paperList.length < prodPaper.length ? (
           <Text style={styles.filterNote}>
