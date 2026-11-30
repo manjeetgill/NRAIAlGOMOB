@@ -753,17 +753,14 @@ export default function SpreadBuilderScreen() {
   });
 
   // The payoff is drawn from the same premiums the leg rows show, so the curve and the net figure can
-  // never disagree. No legs is a true flat line at zero; an unpriced leg is an unknown, and the curve
-  // stops rather than drawing the payoff of a basket the trader did not stage.
-  const unpricedLeg = priced.find(item => item.premium === null)?.leg ?? null;
+  // never disagree. A leg with no price anywhere is the chart's own refusal to answer, not this screen's:
+  // the plot names the leg, and `refusal` below is what stops the send.
   const spotTick = underlying ? ticks.get(streamId(underlying) ?? "") : undefined;
   // Same gate as tickForLeg: a tick kept from a dropped socket is not a live spot.
   const spotNow = (feed.connected && spotTick && spotTick.fresh && spotTick.price > 0)
     ? spotTick.price
     : chain ? amount(chain.spot.price) : null;
-  // A leg with no lot size has no quantity, and a zero-quantity wing draws a payoff the trader does not
-  // have - the curve stops and says which leg instead.
-  const sizeless = priced.find(item => item.qty <= 0)?.leg ?? null;
+
 
   const payoffChartLegs = useMemo<PayoffChartLeg[]>(() => {
     return priced.map(({ leg, qty, premium }) => ({
