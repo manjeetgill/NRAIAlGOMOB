@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 import {
@@ -19,7 +19,6 @@ const shell = read("apps/mobile/app/_layout.tsx");
 const tabs = read("apps/mobile/app/(tabs)/_layout.tsx");
 const orders = read("apps/mobile/app/(tabs)/orders.tsx");
 const toast = read("apps/mobile/src/components/OrderNoticeToast.tsx");
-const list = read("apps/mobile/src/components/OrderNoticeList.tsx");
 const barrel = read("packages/shared/src/api/index.ts");
 
 /** One projector row, as prod sends it: the words are already in `payload`. */
@@ -122,7 +121,7 @@ describe("the read is bounded and costs the broker nothing", () => {
 
   it("filters live rows in the one place every reader shares", () => {
     expect(inbox).toContain("liveNotices(await client.get<OrderInboxBody>");
-    for (const surface of [toast, list, tabs]) expect(surface).not.toContain("mode === \"live\"");
+    for (const surface of [toast, tabs]) expect(surface).not.toContain("mode === \"live\"");
   });
 });
 
@@ -149,14 +148,12 @@ describe("nothing on the phone may clear the inbox or call itself push", () => {
   it("never reaches the clear route, which would also take paper rows with it", () => {
     expect(inbox).not.toContain("orders/clear");
     expect(toast).not.toContain("orders/clear");
-    expect(list).not.toContain("orders/clear");
     expect(orders).not.toContain("orders/clear");
   });
 
   it("reads a notice rather than scheduling anything", () => {
     expect(inbox).toContain('client.post<void>(`/v1/alerts/orders/${id}/read`, {})');
     expect(toast).not.toContain("expo-notifications");
-    expect(list).not.toContain("expo-notifications");
   });
 });
 
@@ -182,10 +179,14 @@ describe("the two surfaces point at the same cache", () => {
     expect(tabs).not.toContain("useOrderInbox");
   });
 
-  it("lists the notices on the tab the toast opens", () => {
-    expect(orders).toContain("<OrderNoticeList />");
-    expect(list).toContain("const rows = inbox.data ?? [];");
-    expect(list).toContain("if (rows.length === 0) return null;");
+  it("keeps the Orders tab a book, not a notice board", () => {
+    // The owner asked for the notice list gone from this tab: the toast over the other screens is the phone's
+    // notice surface, and the tab shows ICICI's own orders. The component is deleted, so no screen can
+    // re-mount it by accident.
+    expect(existsSync(resolve(root, "apps/mobile/src/components/OrderNoticeList.tsx"))).toBe(false);
+    expect(orders).not.toContain("OrderNoticeList");
+    expect(orders).not.toContain("useOrderInbox");
+    expect(orders).not.toContain("queryKeys.alerts");
   });
 
   it("opens the orders desk from the toast", () => {
@@ -210,12 +211,9 @@ describe("the two surfaces point at the same cache", () => {
     expect(unshownNotices(three, [22, 21, 20], false)).toEqual([]);
   });
 
-  it("prints the server's title and summary on each surface, never a sentence written here", () => {
-    for (const surface of [toast, list]) {
-      expect(surface).toContain("noticeTitle(");
-      expect(surface).toContain("noticeSummary(");
-    }
+  it("prints the server's title and summary, never a sentence written here", () => {
+    expect(toast).toContain("noticeTitle(");
+    expect(toast).toContain("noticeSummary(");
     expect(toast).not.toContain('"Order executed');
-    expect(list).not.toContain('"Live order');
   });
 });

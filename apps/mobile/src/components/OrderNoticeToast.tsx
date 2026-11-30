@@ -7,8 +7,8 @@
  * few seconds and disappear.
  *
  * It is still not a push notification: nothing is scheduled and no device token is registered, so a toast shows
- * only while the app is open. What is left after it goes is the notice itself, unread in the Orders list, which
- * is where a trader goes to read it properly.
+ * only while the app is open. What is left after it goes is the server's own record — the order sits in the
+ * broker's book, which the Orders tab reads directly.
  *
  * Two details carry the weight:
  *

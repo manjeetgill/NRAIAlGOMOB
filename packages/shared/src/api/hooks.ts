@@ -13,6 +13,7 @@ import { readMfaStatus, type MfaStatus } from "./security";
 import { subscribeSSE, subscribeSSEEvents, type SseSubscription } from "./sse";
 import { liveNotices, type OrderInboxBody, type OrderNotice } from "./order-inbox";
 import type { PaperTradesBody } from "./paper-trades";
+import { COMMAND_WAIT_TRIES, SETTLED_STATES, type BrokerCommand, type CommandIn } from "./broker-command";
 import type { SectorRotationBody } from "./sector-rotation";
 import { quoteStreamCarries } from "./websocket";
 import { Constants } from "../constants";
@@ -332,7 +333,7 @@ export const queryKeys = {
   },
 
   // The order inbox prod projects for the signed-in owner (GET /v1/alerts/orders). One cache, read by the
-  // banner above every screen, the badge on the Orders tab and the notice list on that tab alike.
+  // toast above every screen, which is the only notice surface the phone has.
   alerts: {
     orderInbox: () => ["alerts", "order-inbox"] as const,
   },
@@ -1278,6 +1279,34 @@ export function createApiHooks(client: ApiClient, queryClient: QueryClient) {
   };
 
   /**
+   * Modify or cancel one working order in ICICI's book, by the id the exchange stamped.
+   *
+   * The 202 from the command route only means the change is journalled: the execution worker is the one
+   * process allowed to write to a broker, and it sends the command once. So this waits for ICICI's answer
+   * rather than reading an acceptance as one, and it waits cheaply — the worker turns a row inside about a
+   * second, and the loop stops the moment the state settles. Nothing is retried: a reply that never arrived
+   * is left as `unknown`, because the app cannot tell a lost answer from one ICICI already acted on.
+   *
+   * The book is re-read from inside the mutation, so a screen's own options cannot spread over the refresh
+   * and leave a row showing the price ICICI no longer has.
+   */
+  const useBrokerOrderCommand = (options?: UseMutationOptions<BrokerCommand, ApiError, CommandIn>) => {
+    return useMutation({
+      mutationFn: async (body: CommandIn) => {
+        let command = await client.post<BrokerCommand>("/v1/broker-orders/commands", body);
+        for (let i = 0; i < COMMAND_WAIT_TRIES && !SETTLED_STATES.includes(command.state); i++) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          command = await client.get<BrokerCommand>(`/v1/broker-orders/commands/${encodeURIComponent(command.id)}`);
+        }
+        void readFreshOrders();
+        qc.invalidateQueries({ queryKey: queryKeys.orders.intents() });
+        return command;
+      },
+      ...options,
+    });
+  };
+
+  /**
    * Prod's contract resolver for a staged basket: it turns 1-8 legs of expiry/strike/right/side/lots
    * into the six-key lines `/v1/orders` takes, and refuses a leg whose contract, lot or expiry does not
    * exist. It creates nothing, so building a strategy costs sends only when the trader presses execute.
@@ -1761,6 +1790,7 @@ export function createApiHooks(client: ApiClient, queryClient: QueryClient) {
     usePlaceOrder,
     useCancelOrder,
     useCancelGtt,
+    useBrokerOrderCommand,
     useOptionDrafts,
     useOrderSnapshot,
     useEquityQuote,

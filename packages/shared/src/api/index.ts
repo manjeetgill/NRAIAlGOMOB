@@ -255,6 +255,25 @@ export {
 } from "./order-cancel";
 
 export {
+  amendTarget,
+  commandIn,
+  commandOutcome,
+  commandTarget,
+  changesOf,
+  modifyProblem,
+  COMMAND_WAIT_TRIES,
+  SETTLED_STATES,
+  type AmendTarget,
+  type AmendableType,
+  type BrokerCommand,
+  type CommandChanges,
+  type CommandIn,
+  type CommandState,
+  type CommandTarget,
+  type ModifyDraft,
+} from "./broker-command";
+
+export {
   LAST_KNOWN,
   LAST_KNOWN_MAX_AGE_MS,
   LAST_KNOWN_PREFIX,
