@@ -126,6 +126,83 @@ export function deskList(baskets: readonly Basket[], positions: readonly OpenPos
 }
 
 /**
+ * Whether the phone can name this leg as one exchange option, which is the only kind of row the position
+ * book is allowed to contradict. A cash share, a futures month and a hand-made broker label all answer to
+ * no contract the book spells this way, so they keep the units they were filed with.
+ */
+function isNamedOption(leg: BasketLeg): boolean {
+  const id = (leg.instrumentId ?? "").trim().toUpperCase();
+  if (id.startsWith("INSTRUMENT:") && id.includes(":FO:") && /:(CE|PE)$/.test(id)) return true;
+  const parsed = legContract((leg.symbol ?? "").trim().toUpperCase());
+  return !!parsed && Number.isFinite(parsed.strike);
+}
+
+/**
+ * The basket as the broker's own book still backs it, in units.
+ *
+ * `/v1/baskets` describes the round trip this app filed, and a leg the trader squared off inside ICICI
+ * never passes through it - so the card draws wings the account no longer holds, and the adjustment sheet
+ * stages lots to close that the broker cannot deliver. This is the same judgement `deskList` already makes
+ * about the whole basket, applied leg by leg against the position book the screen holds: a leg keeps what
+ * the book can spare for it, its payoff entry is restated at the lots that leaves, and a contract the book
+ * names as gone loses its entry. A close this app did record is already netted into these rows, so the two
+ * never take the same unit twice.
+ *
+ * The guards are `deskList`'s, and for the same reason: a book that never answered, a run this app does not
+ * own, and a fill that has not reached the cached read yet are not evidence of a close. Neither is a
+ * contract this phone cannot spell as an ICICI option - a cash share, a futures month, a hand-made label -
+ * which stays exactly as filed rather than being read as flat.
+ */
+export function narrowToBook(basket: Basket, positions: readonly OpenPosition[], bookAnswered: boolean): Basket {
+  // `provider` is the fourth guard: a paper run is this app's own ledger, and ICICI's book says nothing
+  // about it, exactly as `withBookMarks` refuses to mark one.
+  if (!bookAnswered || basket.provider === "paper" || !ticketBasket(basket) || justOpened(basket)) return basket;
+  const rows = positions.filter(row => row.quantity > 0 && row.symbol.trim().toUpperCase() !== "UNAVAILABLE");
+  const spare = new Map(rows.map(row => [row, row.quantity] as const));
+  const closed = new Map<string, number>();
+  const legs = basket.legs.map(leg => {
+    if (leg.quantity <= 0) return leg;
+    // A working order is money in motion: the book cannot have it yet, so nothing may be taken from it.
+    if (leg.pending) return leg;
+    const own = (leg.symbol ?? "").trim().toUpperCase();
+    if (!isNamedOption(leg)) return leg;
+    let claimed = 0;
+    for (const row of rows) {
+      if (!bookHolds(row, leg)) continue;
+      const room = spare.get(row) ?? 0;
+      const take = Math.min(room, leg.quantity - claimed);
+      spare.set(row, room - take);
+      claimed += take;
+      if (claimed >= leg.quantity) break;
+    }
+    if (claimed === leg.quantity) return leg;
+    closed.set(own, (closed.get(own) ?? 0) + (leg.quantity - claimed));
+    const size = leg.lotSize > 1 ? leg.lotSize : 0;
+    return {
+      ...leg, quantity: claimed,
+      exited: (finite(leg.exited) ?? 0) + (leg.quantity - claimed),
+      // Prod's own rule for the same restatement: whole lots, and never a lot the book does not have.
+      lots: size ? Math.floor(claimed / size) : leg.lots,
+    };
+  });
+  if (!closed.size) return basket;
+  const payoffLegs = basket.payoffLegs.flatMap(item => {
+    const symbol = (item.symbol ?? "").trim().toUpperCase();
+    if (!closed.has(symbol)) return [item];
+    const units = legs.filter(leg => (leg.symbol ?? "").trim().toUpperCase() === symbol)
+      .reduce((sum, leg) => sum + Math.max(0, leg.quantity), 0);
+    if (units <= 0) return [];
+    const size = item.lotSize > 1 ? item.lotSize : 0;
+    // Whatever multiplies out to the units the book still holds: whole lots when it divides, and a
+    // remainder stated in units at lot size 1 rather than as a fraction of a lot.
+    return [size && units % size === 0
+      ? { ...item, lots: units / size, lotSize: size }
+      : { ...item, lots: units, lotSize: 1 }];
+  });
+  return { ...basket, legs, payoffLegs };
+}
+
+/**
  * The basket's own money, in the two figures the trader decides on: what is booked from exits already on
  * record, and what the open legs are worth at the broker's last price. `unpriced` counts the open legs
  * with no mark, because their absence has to sit beside the total rather than inside it.
@@ -697,16 +774,19 @@ export function heldPayoff(basket: Basket, booked = 0): HeldPayoff | null {
   if (underlyings.length > 1 || expiries.length > 1) return null;
 
   // Finding #6: Reconcile quantities using the exact held contract. A fully exited leg must contribute
-  // no remaining intrinsic value. Build a map from instrumentId -> remaining quantity from broker legs.
+  // no remaining intrinsic value. `quantity` is the units the row still holds - `exited` is the units
+  // already closed beside it, and `lots` is the remainder, so the three are never combined. One contract
+  // can arrive as several fills, so the rows are summed rather than the last one winning.
   const heldQtyMap = new Map<string, number>();
   for (const leg of basket.legs) {
-    const remaining = Math.max(0, (leg.lots ?? 0) - closedUnits(leg));
-    heldQtyMap.set(leg.instrumentId, remaining * leg.lotSize);
+    const key = (leg.instrumentId || leg.symbol || "").trim().toUpperCase();
+    if (!key) continue;
+    heldQtyMap.set(key, (heldQtyMap.get(key) ?? 0) + Math.max(0, leg.quantity));
   }
 
   const lines = basket.payoffLegs.map(leg => {
     const payoffQty = leg.lots * leg.lotSize;
-    const heldQty = heldQtyMap.get(leg.instrumentId);
+    const heldQty = heldQtyMap.get((leg.instrumentId || leg.symbol || "").trim().toUpperCase());
     // Use the smaller of payoff-record quantity and broker-held quantity, so a fully exited leg contributes zero.
     const qty = (heldQty !== undefined && heldQty >= 0) ? Math.min(payoffQty, heldQty) : payoffQty;
     return {

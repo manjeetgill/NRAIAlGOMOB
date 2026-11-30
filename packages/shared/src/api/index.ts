@@ -208,6 +208,7 @@ export {
   isLiveMoney,
   openLiveBaskets,
   deskList,
+  narrowToBook,
   basketPnl,
   sameContract,
   withBookMarks,
