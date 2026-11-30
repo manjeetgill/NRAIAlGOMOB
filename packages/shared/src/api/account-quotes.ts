@@ -172,14 +172,34 @@ function pnlBetween(row: { side: string; quantity: number }, from: number | null
 /** A position row with both figures the book is read for. */
 export interface MarkedPosition extends Marked {
   /**
-   * The move from the session's previous close to the price on screen.
-   *
-   * This endpoint lists no intraday quantity, so unlike the web desk a mobile row cannot be split into the part
-   * opened today at its own average and the part that predates the session. Every day figure here is the whole
-   * position measured from the previous close, so a contract bought today reads as if it had been held since
-   * yesterday.
+   * The day's move, with today's own fills valued from the average they were filled at and only the part of the
+   * exposure that predates the session valued from the previous close. See `dayPnl` for the split.
    */
   todayPnl: number | null;
+}
+
+/**
+ * The day's figure for one position row, split the way the web desk splits it.
+ *
+ * The previous close is a price the owner never traded at, so charging a contract bought today for the drop that
+ * made it cheap reports a loss the book never carried. `services/portfolio.py::annotate_intraday_openings` proves
+ * the day's fills from the broker's own order list, and `frontend/nextjs/app/app/overview/position-calculations.ts`
+ * `calculateOpenedDayMtm` prices each part from its own baseline. Evidence that cannot be a part of this position -
+ * more than the row holds, a side that runs against it, a fill with no price - leaves the row on the single
+ * previous-close basis rather than on a guessed split.
+ */
+function dayPnl(row: { side: string; quantity: number }, previousClose: number | null | undefined, price: number | null,
+  opened: number | null | undefined, openedAverage: number | null | undefined): number | null {
+  const direction = row.side === "BUY" ? 1 : row.side === "SELL" ? -1 : 0;
+  const part = opened != null && openedAverage != null && openedAverage > 0
+    && opened !== 0 && Math.sign(opened) === direction && Math.abs(opened) <= row.quantity
+    ? { quantity: Math.abs(opened), average: openedAverage } : null;
+  if (!part) return pnlBetween(row, previousClose, price);
+  const today = pnlBetween({ side: row.side, quantity: part.quantity }, part.average, price);
+  const remainder = row.quantity - part.quantity;
+  const before = remainder === 0 ? 0 : pnlBetween({ side: row.side, quantity: remainder }, previousClose, price);
+  if (today === null || before === null) return null;
+  return Math.round((today + before) * 100) / 100;
 }
 
 /**
@@ -189,7 +209,7 @@ export interface MarkedPosition extends Marked {
  * without a figure: the screen's totals add only rows that carry one, so a blank dropped that position from the
  * account's own total.
  */
-export function markPositions<T extends RowIdentity & { side: string; quantity: number; entryPrice: number | null; markPrice: number | null; unrealizedPnl: number | null; previousClose?: number | null }>(
+export function markPositions<T extends RowIdentity & { side: string; quantity: number; entryPrice: number | null; markPrice: number | null; unrealizedPnl: number | null; previousClose?: number | null; intradayQuantity?: number | null; intradayAveragePrice?: number | null }>(
   rows: readonly T[],
   quotes: readonly QuoteTick[],
   underlyings: Readonly<Record<string, string>> = {},
@@ -204,14 +224,14 @@ export function markPositions<T extends RowIdentity & { side: string; quantity: 
         ...row,
         live: false,
         unrealizedPnl: row.unrealizedPnl ?? pnlBetween(row, row.entryPrice, row.markPrice),
-        todayPnl: pnlBetween(row, row.previousClose, row.markPrice),
+        todayPnl: dayPnl(row, row.previousClose, row.markPrice, row.intradayQuantity, row.intradayAveragePrice),
       };
     }
     return {
       ...row,
       markPrice: price,
       unrealizedPnl: pnlBetween(row, row.entryPrice, price) ?? row.unrealizedPnl,
-      todayPnl: pnlBetween(row, hit?.previousClose ?? row.previousClose, price),
+      todayPnl: dayPnl(row, hit?.previousClose ?? row.previousClose, price, row.intradayQuantity, row.intradayAveragePrice),
       live: true,
     };
   });
