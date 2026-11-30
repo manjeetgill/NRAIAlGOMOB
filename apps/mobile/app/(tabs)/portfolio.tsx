@@ -25,6 +25,10 @@
  * the routes that open, edit or close a paper trade is reached. It stays apart from the two live tabs rather
  * than mixing into them, because the positions and holdings the broker named must never share a row list with
  * a trade the broker never saw.
+ *
+ * The book arrives in two passes, because one of them is slow: the engine's stored figures first, then the
+ * vendor's current prices whenever prod finishes pricing them. The rows the trader came for are readable
+ * while the prices are still on the way, and the line above the table says which of the two is on screen.
  */
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -187,8 +191,9 @@ export default function PortfolioScreen() {
   const { data: account, refetch: refetchAccount } = useIciciAccount({ queryKey: queryKeys.brokerAccount.icici(), subscribed: focused, gcTime: Infinity });
 
   // The engine's paper book, asked for only while its own tab is on screen. Prod rebuilds that body from every
-  // paper ledger the workspace has and may price the open rows from the vendor again, so neither a background
-  // poll nor a return to the app reads it: the trader opening the tab does, and pulling to refresh does.
+  // paper ledger the workspace has, so neither a background poll nor a return to the app reads it: the trader
+  // opening the tab does, and pulling to refresh does. The read comes back in two phases - stored figures, then
+  // the priced body, which the server is under no time limit to finish - and the tab waits for the first.
   const paperRead = usePaperTrades({ enabled: focused && tab === "paper" });
   const prodPaper = useMemo(() => paperRows(paperRead.data), [paperRead.data]);
   const paperNotes = useMemo(() => paperWarnings(paperRead.data), [paperRead.data]);
@@ -440,6 +445,23 @@ export default function PortfolioScreen() {
       ))}
     </View>
   ));
+
+  /**
+   * The one thing about this book the phone, not prod, has to say: the rows are here but their current prices
+   * are not, because the price pass is still running or came back with nothing. Without this line a trade
+   * shown without a figure reads as the engine valuing it at nothing, which is a different claim entirely.
+   */
+  const paperPriceNote = paperRead.awaitingPrices ? (
+    <Text style={styles.warn}>
+      Current prices are still being read; until they arrive, the book below shows only the prices the engine
+      already had.
+    </Text>
+  ) : paperRead.pricesFailed ? (
+    <Text style={styles.warn}>
+      Current prices could not be read; the book below shows only the prices the engine already had. Pull to
+      refresh to try again.
+    </Text>
+  ) : null;
 
   // Prod's own words still label a list that has nothing in it, and the phone's own copy still has to say
   // when it is the thing on screen. Neither ever replaces rows that arrived.
@@ -757,6 +779,7 @@ export default function PortfolioScreen() {
     return (
       <>
         {warningLines(paperNotes)}
+        {paperPriceNote}
         {paperTotalsCard(paperSummary)}
         {paperList.length < prodPaper.length ? (
           <Text style={styles.filterNote}>
