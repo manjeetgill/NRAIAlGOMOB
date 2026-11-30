@@ -291,10 +291,11 @@ export const queryKeys = {
     closed: (params?: QueryParams) => ["positions", "closed", params] as const,
   },
 
-  // The paper book. One key for one read: the route rebuilds every paper ledger it can reach, so a
-  // second cache of the same body would be a second fan-out on the server for nothing.
+  // The paper book, in the two phases the route itself offers. `stored` is the engine's own rows with no
+  // vendor re-pricing, so it answers without waiting on a broker; `current` is the same body priced now.
   paperTrades: {
-    read: () => ["paper-trades", "current"] as const,
+    stored: () => ["paper-trades", "stored"] as const,
+    current: () => ["paper-trades", "current"] as const,
   },
 
   // The whole ICICI account response: funds, holdings and positions arrive in one body, so the
@@ -931,30 +932,59 @@ export function createApiHooks(client: ApiClient, queryClient: QueryClient) {
   };
 
   /**
-   * The engine's paper book, exactly as `GET /v1/paper-trades` builds it.
+   * The engine's paper book, exactly as `GET /v1/paper-trades` builds it - read in the two phases the route
+   * itself offers, so a slow price pass can neither blank the tab nor fail it.
    *
    * Read-only by construction: the route's own `format_amount` strings, `null` for a figure the engine could
    * not work out, and its `warnings`/`failedKinds` for a ledger that did not answer. Nothing on this screen
    * places, edits or closes a paper trade, so none of the sibling `POST` routes is called.
    *
-   * The read is deliberately rare. Prod fans this out to every paper ledger the workspace has - up to twelve
-   * readers with their own budgets inside a twelve-second list deadline - and `valuation=current` asks them to
-   * price the open rows from the vendor again. A polling interval would put that cost on the server for a list
-   * nobody is watching, so the phone reads it once per visit, keeps the body for the session, and refreshes
-   * only when the trader pulls the list themselves. Coming back to the app does not re-read it either, and a
-   * failed read is not retried on a timer: three retries of a fan-out this size is thirty-six seconds of work
-   * the route was never asked for. The screen says what failed and offers the pull.
+   * `valuation=stored` hands prod's readers no chain service, so they answer out of their own ledger rows and
+   * the book is on screen in the time a database read takes. `valuation=current` asks the same eleven readers
+   * to price every open row from the vendor again, and the server puts no time limit on that answer by design
+   * (backend #436, "if its loading let it run"). Its ceiling is the SDK's own 45 s per read, chained twice for
+   * contracts then quotes, with three underlyings in flight at a time - so any number the phone picks is a
+   * guess about the size of work it cannot see, and a guess below the real cost is the timeout the trader was
+   * reading as a failed book. The stored rows therefore paint the tab, the priced rows replace them when they
+   * land, and the priced read carries no abort timer.
+   *
+   * Neither phase polls: no interval, no refetch on focus, no retry - a retry would repeat a fan-out this size
+   * for nothing. Each is asked for once while the paper tab is on screen, and the cache answers a return visit.
    */
-  const usePaperTrades = (options?: Omit<UseQueryOptions<PaperTradesBody, ApiError>, "queryKey" | "queryFn">) => {
-    return useQuery({
-      queryKey: queryKeys.paperTrades.read(),
-      queryFn: () => client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "current" } }),
+  const usePaperTrades = (options?: { enabled?: boolean }) => {
+    const once: Omit<UseQueryOptions<PaperTradesBody, ApiError>, "queryKey" | "queryFn"> = {
+      enabled: options?.enabled ?? true,
       staleTime: 30 * 1000,
       refetchInterval: false,
       refetchOnWindowFocus: false,
       retry: false,
-      ...options,
+    };
+    const stored = useQuery({
+      queryKey: queryKeys.paperTrades.stored(),
+      queryFn: () => client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "stored" } }),
+      ...once,
     });
+    const priced = useQuery({
+      queryKey: queryKeys.paperTrades.current(),
+      queryFn: () => client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "current" }, timeout: null }),
+      ...once,
+    });
+    // The body the rows on screen came from: the priced one as soon as it has answered, the stored one until
+    // then. A phase that failed is not a body, so the rows never switch to an empty book over a live one.
+    const shown = priced.data ? priced : stored;
+    return {
+      data: shown.data,
+      /** These rows are the stored ones while the price pass still owes an answer. */
+      awaitingPrices: !priced.data && (priced.isPending || priced.isFetching),
+      /** The price pass answered with a failure, so what is on screen is all the engine has saved. */
+      pricesFailed: !priced.data && priced.isError,
+      isPending: !shown.data && (stored.isPending || priced.isPending),
+      isFetching: stored.isFetching || priced.isFetching,
+      // Only a book neither phase could produce counts as a read that failed.
+      isError: !stored.isPending && !priced.isPending && stored.isError && priced.isError,
+      error: stored.isError && priced.isError ? (stored.error ?? priced.error) : undefined,
+      refetch: () => Promise.all([stored.refetch(), priced.refetch()]),
+    };
   };
 
   // ===== WATCHLIST =====

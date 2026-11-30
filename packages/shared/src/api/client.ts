@@ -31,7 +31,13 @@ export interface ApiConfig {
 export interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined | null>;
   signal?: AbortSignal;
-  timeout?: number;
+  /**
+   * Milliseconds the phone is willing to wait before it abandons the call. `null` means no timer: it is for
+   * a read the server deliberately leaves open, where any number the phone picks is a guess about work it
+   * cannot see the size of. A call abandoned at the wrong moment is worse than a slow one, because the phone
+   * reports it as a failure of the read rather than as the server still working.
+   */
+  timeout?: number | null;
 }
 
 export interface ApiError extends Error {
@@ -86,7 +92,13 @@ export function createApiClient(config: ApiConfig) {
     const { params, signal, timeout = 30_000, headers, ...init } = options;
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
+    // A null budget asks for no timer at all, and it has to be tested before arming one: a zero would abort
+    // on the next tick, which is the opposite of what the caller asked for.
+    const abandoned = { byTimer: false };
+    const timeoutId = timeout === null ? null : setTimeout(() => {
+      abandoned.byTimer = true;
+      controller.abort();
+    }, timeout);
 
     const anySignal = (signals: AbortSignal[]): AbortSignal => {
       const AbortSignalAny = AbortSignal as any;
@@ -160,7 +172,9 @@ export function createApiClient(config: ApiConfig) {
 
       return JSON.parse(await response.text()) as T;
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
+      // Only the phone's own clock is a timeout. A read abandoned because the caller cancelled it was never
+      // promised an answer, and calling that "Request timeout" tells the trader the server was too slow.
+      if (error instanceof DOMException && error.name === "AbortError" && abandoned.byTimer) {
         const timeoutError = new Error("Request timeout") as ApiError;
         timeoutError.status = 408;
         timeoutError.code = "TIMEOUT";
@@ -170,7 +184,7 @@ export function createApiClient(config: ApiConfig) {
     } finally {
       // Held until the body is in rather than released the moment headers arrive: a server that answers
       // and then stalls mid-body is exactly the hang this timer exists to bound.
-      clearTimeout(timeoutId);
+      if (timeoutId !== null) clearTimeout(timeoutId);
     }
   }
 

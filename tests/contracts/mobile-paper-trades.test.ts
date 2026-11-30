@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { createApiClient } from "../../packages/shared/src/api/client.ts";
 import {
   entryStamp,
   exitStamp,
@@ -245,17 +246,99 @@ describe("the body is read as sent, and a ledger that failed is not a silent gap
   });
 });
 
-describe("the read is one deliberate request, not a poll", () => {
-  it("asks the route the web desk asks, for freshly valued rows", () => {
-    expect(hooks).toContain('client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "current" } })');
-    expect(hooks).toContain("queryKey: queryKeys.paperTrades.read()");
+describe("the book is read in two phases, and neither one is a poll", () => {
+  it("asks the route's own parameter for the stored rows and then the priced ones", () => {
+    expect(hooks).toContain('client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "stored" } })');
+    expect(hooks).toContain('client.get<PaperTradesBody>("/v1/paper-trades", { params: { valuation: "current" }, timeout: null })');
+    expect(hooks).toContain("queryKey: queryKeys.paperTrades.stored()");
+    expect(hooks).toContain("queryKey: queryKeys.paperTrades.current()");
+    // Two bodies, one on screen: the priced rows replace the stored ones only once they have actually answered.
+    expect(hooks).toContain("const shown = priced.data ? priced : stored;");
   });
 
-  it("refuses to put a twelve-second fan-out on a timer, a focus change or a retry loop", () => {
-    const hook = hooks.slice(hooks.indexOf("const usePaperTrades"), hooks.indexOf("const usePaperTrades") + 900);
+  it("refuses to put either fan-out on a timer, a focus change or a retry loop", () => {
+    const hook = hooks.slice(hooks.indexOf("const usePaperTrades"), hooks.indexOf("const usePaperTrades") + 2000);
     expect(hook).toContain("refetchInterval: false");
     expect(hook).toContain("refetchOnWindowFocus: false");
     expect(hook).toContain("retry: false");
+    // Both phases take the same rules; a flag set for one of them is a poll left running on the other.
+    expect(hook.match(/\.\.\.once,/g)).toHaveLength(2);
+  });
+
+  it("counts a failed read only when neither phase produced rows", () => {
+    // The old failure was the tab blanking a book it had already painted because the price pass timed out.
+    expect(hooks).toContain("isError: !stored.isPending && !priced.isPending && stored.isError && priced.isError");
+    expect(hooks).toContain("awaitingPrices: !priced.data && (priced.isPending || priced.isFetching)");
+    expect(portfolio).toContain("{paperPriceNote}");
+  });
+});
+
+describe("the phone does not abandon a read the server left open", () => {
+  /** A server that answers only after `ms`, and honours the abort the phone could hand it. */
+  const answersAfter = (ms: number) => async (_url: string, init?: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(new Response(JSON.stringify({ trades: [] }), { status: 200 })), ms);
+      init?.signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(new DOMException("The operation was aborted.", "AbortError"));
+      });
+    });
+
+  const api = () => createApiClient({
+    baseUrl: "https://paper.test",
+    wsUrl: "wss://paper.test",
+    getToken: async () => null,
+    setToken: async () => {},
+    clearToken: async () => {},
+  });
+
+  it("still bounds an ordinary call at its default budget", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", answersAfter(60_000));
+    try {
+      const failed = api().get("/v1/paper-trades").catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(31_000);
+      await expect(failed).resolves.toMatchObject({ status: 408, code: "TIMEOUT" });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("waits out a four-minute price pass when the call asks for no budget", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", answersAfter(240_000));
+    try {
+      const read = api().get("/v1/paper-trades", { params: { valuation: "current" }, timeout: null });
+      await vi.advanceTimersByTimeAsync(240_000);
+      // The body arrives instead of the phone inventing a deadline the server never agreed to.
+      await expect(read).resolves.toEqual({ trades: [] });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("never calls a caller's cancellation a request timeout", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", answersAfter(60_000));
+    try {
+      const caller = new AbortController();
+      let settled = false;
+      const read = api().get("/v1/paper-trades", { timeout: null, signal: caller.signal })
+        .catch((error: unknown) => error)
+        .then((value) => { settled = true; return value; });
+      // A whole old default budget, and the phone still has not given up on the call.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(settled).toBe(false);
+      caller.abort();
+      const error = await read;
+      expect((error as DOMException).name).toBe("AbortError");
+      expect(error).not.toMatchObject({ status: 408 });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
