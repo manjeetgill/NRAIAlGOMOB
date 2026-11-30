@@ -2077,6 +2077,12 @@ export interface OpenPosition {
   // The session's opening reference, sent beside the mark. A day figure is only ever measured from it, so a row
   // without one has no day figure rather than one measured from the entry price.
   previousClose: number | null;
+  // Today's own fills, when the broker's day book proves them: the signed quantity filled today and the average
+  // it was filled at. A day figure measured from the previous close is only honest for the part of the exposure
+  // that predates the session, so these two let the row be split the way the web desk splits it. Null when prod
+  // sent no evidence, which leaves the row unsplit rather than guessed.
+  intradayQuantity: number | null;
+  intradayAveragePrice: number | null;
   broker: string;
   account: string;
   product: string;
@@ -2110,6 +2116,12 @@ interface IciciPositionRow {
   // web desk reads these names; a screen that only reads `ltp` sees no price at all.
   broker_reported_ltp?: string | number | null;
   broker_reported_previous_close?: string | number | null;
+  // The part of this position the broker's own day book proves was filled today, and the average it was filled
+  // at. `services/portfolio.py::annotate_intraday_openings` writes both only when the day book was read whole,
+  // so their absence is "no evidence", never "nothing opened today". `intraday_quantity` carries the position's
+  // own sign: negative for a SELL.
+  intraday_quantity?: string | number | null;
+  intraday_average_price?: string | number | null;
   // The canonical contract prod resolved from the broker's code, and the only id the quote stream accepts.
   instrument_id?: string | null;
 }
@@ -2240,6 +2252,11 @@ export function iciciOpenPositions(payload: IciciAccountPayload): OpenPosition[]
         // is what the web desk reads (overview/icici-model.ts) and this screen used to drop.
         unrealizedPnl: markedPaise === null ? toNumber(row.pnl) : markedPaise / 100,
         previousClose: iciciPrice(row.previous_close) ?? iciciPrice(row.broker_reported_previous_close),
+        // Kept signed exactly as the server wrote it: `annotate_intraday_openings` signs the quantity to the
+        // position's own side and refuses to annotate a day book that ran against it, so the sign is the second
+        // half of that proof. Dropping it here would let a sell-down read as a fresh buy.
+        intradayQuantity: toNumber(row.intraday_quantity) || null,
+        intradayAveragePrice: iciciPrice(row.intraday_average_price),
         broker: "icici",
         account,
         product: String(row.product_type ?? "Unavailable"),

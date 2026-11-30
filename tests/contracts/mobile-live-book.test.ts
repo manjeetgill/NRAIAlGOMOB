@@ -223,6 +223,61 @@ it("keeps the day figure when a later frame carries only a price", () => {
   expect(marked.todayPnl).toBeCloseTo((130 - 110) * 65, 2);
 });
 
+/**
+ * `services/portfolio.py::annotate_intraday_openings` proves which part of a position the broker's own day book
+ * filled today and at what average, and the web desk prices each part from its own baseline
+ * (`position-calculations.ts` `calculateOpenedDayMtm`). The mobile read both fields and dropped them, so a
+ * contract bought at 120.35 this morning was charged for the drop to yesterday's 110 close — a day figure the
+ * owner never carried.
+ */
+const openedToday = { ...closedRow, intraday_quantity: "65", intraday_average_price: "120.35" };
+
+it("prices a position opened today from the average it was filled at, not from yesterday's close", () => {
+  const [row] = iciciOpenPositions(book([openedToday], []));
+  expect(row.intradayQuantity).toBe(65);
+  expect(row.intradayAveragePrice).toBe(120.35);
+  const [marked] = markPositions([row], [], { NIFTY26NOV25000CE: "NIFTY" });
+  // Nothing here predates the session, so the whole row is its own fill: the naive close pair would read -773.50.
+  expect(marked.todayPnl).toBeCloseTo((98.10 - 120.35) * 65, 2);
+});
+
+it("splits a part-opened position between its own fills and the overnight remainder", () => {
+  const [row] = iciciOpenPositions(book([{ ...closedRow, intraday_quantity: "25", intraday_average_price: "100.00" }], []));
+  const [marked] = markPositions([row], [], { NIFTY26NOV25000CE: "NIFTY" });
+  // 25 filled today at 100, 40 held since yesterday through a close of 110, both marked at 98.10.
+  expect(marked.todayPnl).toBeCloseTo((98.10 - 100) * 25 + (98.10 - 110) * 40, 2);
+});
+
+it("carries the split through a live tick's own price and close", () => {
+  const [row] = iciciOpenPositions(book([{ ...closedRow, intraday_quantity: "25", intraday_average_price: "100.00" }], []));
+  const [marked] = markPositions([row], [{ ...tick(optionId, 130), previousClose: 125 }], { NIFTY26NOV25000CE: "NIFTY" });
+  expect(marked.todayPnl).toBeCloseTo((130 - 100) * 25 + (130 - 125) * 40, 2);
+});
+
+it("signs a day figure the position was short with the same split", () => {
+  // The annotation carries the position's own side, so a short opened today arrives as a negative quantity.
+  const [row] = iciciOpenPositions(book([{ ...closedRow, action: "SELL", intraday_quantity: "-65", intraday_average_price: "120.35" }], []));
+  expect(row.intradayQuantity).toBe(-65);
+  const [marked] = markPositions([row], [], {});
+  expect(marked.todayPnl).toBeCloseTo((120.35 - 98.10) * 65, 2);
+});
+
+it("refuses a split whose evidence runs against the row's own side", () => {
+  // A day book that sold a long position is not a fresh entry; charging yesterday's close for the whole row is.
+  const [row] = iciciOpenPositions(book([{ ...closedRow, action: "BUY", intraday_quantity: "-25", intraday_average_price: "100.00" }], []));
+  const [marked] = markPositions([row], [], {});
+  expect(marked.todayPnl).toBeCloseTo((98.10 - 110) * 65, 2);
+});
+
+it("leaves the close pair alone when the day book named no fills, and when its evidence cannot be part of the row", () => {
+  const naive = (rows: unknown[]) => markPositions(iciciOpenPositions(book(rows, [])), [], {})[0].todayPnl;
+  const unsplit = (98.10 - 110) * 65;
+  expect(naive([closedRow])).toBeCloseTo(unsplit, 2);
+  // A day book that proved more than the position holds was read against something else, so it is not evidence.
+  expect(naive([{ ...closedRow, intraday_quantity: "70", intraday_average_price: "100.00" }])).toBeCloseTo(unsplit, 2);
+  expect(naive([{ ...closedRow, intraday_quantity: "25" }])).toBeCloseTo(unsplit, 2);
+});
+
 it("carries a session close forward across frames instead of forgetting it on the next tick", () => {
   const feed = readFileSync(resolve("packages/shared/src/api/websocket.ts"), "utf8");
   expect(feed).toContain("if (tick.previousClose === null && (seen?.previousClose ?? null) !== null)");
