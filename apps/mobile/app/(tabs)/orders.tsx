@@ -1,22 +1,25 @@
 /**
  * Orders Screen - Live broker orders from ICICI
  *
- * Fetches orders directly from the broker account, so every order in the account
- * appears here — whether placed from this app or from the broker's own app.
+ * Fetches orders directly from the broker account, so every order in the account appears here — whether
+ * placed from this app or from the broker's own app. An open row can be modified or cancelled from the card,
+ * because both commands are addressed by the broker's order id and ICICI decides whether it accepts them.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useScreenFocused } from "@/hooks/useScreenFocused";
-import { View, Text, FlatList, StyleSheet, ActivityIndicator, TouchableOpacity, RefreshControl, Modal } from "react-native";
+import { View, Text, FlatList, StyleSheet, ActivityIndicator, TouchableOpacity, RefreshControl, Modal, TextInput } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/components/ThemeProvider";
-import OrderNoticeList from "@/components/OrderNoticeList";
 import { formatRupees, formatNumber } from "@nraialgo/shared/utils";
 import { useApi } from "@/hooks/useApi";
+import { newClientId } from "@nraialgo/shared/hooks";
 import {
-  GTT_REFUSED_REASON, INTENT_WINDOW, cancelDecision, cancelLegs, gttCancelState,
-  iciciAccountSection, iciciOrders, queryKeys,
-  type BrokerOrder, type CancelLeg, type GttOrder, type OrderIntent,
+  GTT_REFUSED_REASON, INTENT_WINDOW, amendTarget, cancelDecision, cancelLegs, changesOf, commandIn,
+  commandOutcome, commandTarget, gttCancelState, iciciAccountSection, iciciOrders, modifyProblem,
+  queryKeys,
+  type BrokerCommand, type BrokerOrder, type CancelLeg, type CommandIn, type CommandTarget, type GttOrder,
+  type ModifyDraft, type OrderIntent,
 } from "@nraialgo/shared/api";
 
 type TabId = "open" | "closed" | "all" | "gtt";
@@ -118,48 +121,60 @@ const legWord = (leg: CancelLeg): string => {
  * What a row may honestly do, in the trader's words.
  *
  * Each line answers a question the trader is actually asking — can I stop this, and if not, why not — and
- * every refusal names the fact behind it. `unchecked` and `outside` are kept apart because one means the
- * app has not looked yet and the other means it looked and found nothing, which decide whether a cancel
- * exists somewhere at all.
+ * every refusal names the fact behind it. A basket press is kept where the app journaled the instruction,
+ * because one press there stops every unfilled leg of it; where it did not, the press stops the one order
+ * this row is, addressed by the broker id ICICI stamped. `unchecked` and `outside` are kept apart because one
+ * means the app has not looked yet and the other means it looked and found nothing.
  */
-function cancelWord(decision: ReturnType<typeof cancelDecision>, window: number): { action: string | null; reason: string } {
+function cancelPress(decision: ReturnType<typeof cancelDecision>, window: number): { press: "basket" | "row" | null; label: string; reason: string } {
   switch (decision.kind) {
     case "offer": {
       const legs = decision.legs;
       return {
-        action: "Cancel unfilled",
+        press: "basket",
+        label: "Cancel unfilled",
         reason: `Placed here as ${basketOf(decision.intent)} · ${legs.length} unfilled leg${legs.length === 1 ? "" : "s"} in that order`,
       };
     }
     case "requested":
-      return { action: null, reason: WAITING };
+      return { press: null, label: "", reason: WAITING };
     case "stopped": {
       const rest = decision.filled > 0
         ? `${formatNumber(decision.filled)} of ${formatNumber(decision.quantity)} had already filled and stays in your positions.`
         : "Nothing filled, so this leg left no position.";
-      return { action: null, reason: `The unfilled part stopped. ${rest}` };
+      return { press: null, label: "", reason: `The unfilled part stopped. ${rest}` };
     }
     case "manual":
       return {
-        action: null,
-        reason: decision.intent.message?.trim() || "Automatic cancellation has stopped for this order. Check it in ICICI's terminal.",
+        press: "row",
+        label: "Cancel this order",
+        reason: decision.intent.message?.trim()
+          || "Automatic cancellation has stopped for this order, so the app asks ICICI to stop this row itself.",
       };
     case "filled":
-      return { action: null, reason: "Filled leg. Nothing left to cancel." };
+      return { press: null, label: "", reason: "Filled leg. Nothing left to cancel." };
     case "outside":
       return {
-        action: null,
+        press: "row",
+        label: "Cancel this order",
         reason: decision.truncated
-          ? `Not among this app's newest ${window} instructions — cancel it in ICICI.`
-          : "Not placed in this app — cancel it in ICICI.",
+          ? `Not among this app's newest ${window} instructions — the app stops this one order at ICICI.`
+          : "Placed in ICICI, not in this app — the app stops this one order.",
       };
     case "unchecked":
-      return { action: null, reason: "Not checked against this app's instructions: that list is still loading or did not answer." };
+      return { press: "row", label: "Cancel this order", reason: "The app's instruction list has not answered, so it stops this one order only." };
   }
 }
 
+/** The row as the sheet names it: what the order is, how much of it is done, and where it lives. */
+const orderLine = (order: BrokerOrder): string =>
+  `${order.side ?? ""} ${formatNumber(order.filledQuantity)}/${formatNumber(order.quantity)} filled · ${order.exchange}${order.price ? ` · ${formatRupees(order.price)}` : ""}`;
+
+/** The row an order command is addressed to: broker id, exchange, and the account both belong to. */
+type Addressed = Extract<CommandTarget, { ok: "addressable" }>;
+
 export default function OrdersScreen() {
-  const { useIciciAccount, useGttOrders, useOrderIntents, useCancelOrder, useCancelGtt, readFreshOrders } = useApi();
+  const { useIciciAccount, useGttOrders, useOrderIntents, useCancelOrder, useCancelGtt, useBrokerOrderCommand, readFreshOrders } = useApi();
   const { resolvedTheme } = useTheme();
   const [tab, setTab] = useState<TabId>("open");
 
@@ -205,18 +220,30 @@ export default function OrdersScreen() {
   // order the app never placed. An empty journal is a real answer and keeps the second wording.
   const journal = intentsLoading || intentsError ? null : (intentRows ?? null);
 
-  // One sheet for both destructive presses, because both stop something at the broker and both must name
-  // what they leave behind. Opening it sends nothing; only the labelled press does.
+  // One sheet for every press that reaches the broker, because each one changes something at ICICI and each
+  // must name what it leaves behind. Opening it sends nothing; only the labelled press does.
   const [sheet, setSheet] = useState<
     | { kind: "order"; clientId: string; basket: string; legs: CancelLeg[]; stopping: CancelLeg[] }
     | { kind: "gtt"; id: string; symbol: string; line: string }
+    | { kind: "cancel"; target: Addressed; symbol: string; line: string }
+    | { kind: "modify"; target: Addressed; symbol: string; line: string; draft: ModifyDraft }
     | null
   >(null);
+  // A Modal keeps its children mounted while it slides out, so the panel is drawn from the press that opened it
+  // until it is gone. Reading `sheet` alone would leave the closing frame an empty form with the wrong buttons;
+  // the press itself still reads `sheet`, so a tap landing during the exit sends nothing.
+  const lastSheet = useRef(sheet);
+  if (sheet) lastSheet.current = sheet;
+  const shownSheet = sheet ?? lastSheet.current;
   const [cancelError, setCancelError] = useState<string | null>(null);
   // Which instructions this screen has already asked prod to stop. A 202 means the journal row is written,
   // so flipping the card now is the server's own state a moment early — not a guess — and it stops a second
   // press on a request the server would answer as a no-op.
   const [asked, setAsked] = useState<Record<string, boolean>>({});
+  // ICICI's answer to each command this screen sent, held by the broker id it was addressed to. The book
+  // re-reads itself a moment later, but the reply has to outlive the sheet: it is the only place the trader
+  // learns that a change they pressed was refused, and a refusal they never see reads as a change that held.
+  const [commandNote, setCommandNote] = useState<Record<string, { text: string; held: boolean }>>({});
   const readOrdersNow = useCallback(() => {
     setFreshReading(true);
     void readFreshOrders().catch(() => undefined).finally(() => setFreshReading(false));
@@ -258,15 +285,57 @@ export default function OrdersScreen() {
     onSuccess: () => { setSheet(null); setCancelError(null); },
     onError: (error) => setCancelError(error.message || cancelFallback),
   });
-  const cancelling = cancelOrder.isPending || cancelGttNow.isPending;
+
+  /**
+   * Modify or stop one row at ICICI.
+   *
+   * The hook waits for the broker's answer, so this screen prints what ICICI said rather than what a 202
+   * implied. A change that got through closes the sheet — the book below is the proof. A refusal, or a reply
+   * that never came, leaves the sheet open with the number that failed still in front of the trader, because
+   * the honest next move is to change it and press again, not to hunt the row down in the list.
+   */
+  const lastVerb = useRef<"cancel" | "change">("change");
+  const commandFallback = {
+    cancel: cancelFallback,
+    change: "The change was not sent. The order stands as ICICI has it. Read the book before trying again.",
+  };
+  const sendCommand = useBrokerOrderCommand({
+    onSuccess: (answer: BrokerCommand, body: CommandIn) => {
+      const verb = answer.action === "cancel" ? "cancel" : "change";
+      setCommandNote(prev => ({ ...prev, [body.brokerOrderId]: { text: commandOutcome(answer, verb), held: answer.state === "sent" } }));
+      if (answer.state === "sent") setSheet(null);
+      // A settled refusal keeps the sheet open with the number that failed in front of the trader, so ICICI's
+      // own sentence is printed inside it rather than only on the card it covers — a reason read behind a modal
+      // is a reason that gets pressed through. A reply still on its way after the wait is said too, so the
+      // trader knows a second press would be refused while the first is being sent.
+      else setCancelError(commandOutcome(answer, verb));
+    },
+    onError: (error) => setCancelError(error.message || commandFallback[lastVerb.current]),
+  });
+  const cancelling = cancelOrder.isPending || cancelGttNow.isPending || sendCommand.isPending;
 
   const closeSheet = () => { setSheet(null); setCancelError(null); };
 
   const sendCancel = () => {
     if (!sheet || cancelling) return;
     if (sheet.kind === "order") void cancelOrder.mutate(sheet.clientId);
-    else void cancelGttNow.mutate(sheet.id);
+    else if (sheet.kind === "gtt") void cancelGttNow.mutate(sheet.id);
+    else if (sheet.kind === "cancel") {
+      lastVerb.current = "cancel";
+      // A fresh reference per press: an answer the app never received is not proof ICICI refused it, and the
+      // broker's own one-command-per-order guard is what stops two of them running at once.
+      void sendCommand.mutate(commandIn(sheet.target, newClientId(), "cancel", null));
+    } else {
+      lastVerb.current = "change";
+      void sendCommand.mutate(commandIn(sheet.target, newClientId(), "modify", changesOf(sheet.draft)));
+    }
   };
+
+  const modifySheet = shownSheet?.kind === "modify" ? shownSheet : null;
+  const modifyBlock = modifySheet ? modifyProblem(modifySheet.draft) : null;
+  // Typing a field rewrites the sheet, which is where the draft lives; every other kind has nothing to edit.
+  const writeDraft = (patch: Partial<ModifyDraft>) => setSheet(prev =>
+    prev && prev.kind === "modify" ? { ...prev, draft: { ...prev.draft, ...patch } } : prev);
 
   const colors = useMemo(() => resolvedTheme === "dark"
     ? { bg: "#0f172a", card: "#1e293b", text: "#f1f5f9", muted: "#64748b", border: "#334155", accent: "#38bdf8", buy: "#22c55e", sell: "#ef4444" }
@@ -309,10 +378,16 @@ export default function OrdersScreen() {
     sectionHeader: { fontSize: 11, fontWeight: "600", color: colors.muted, textTransform: "uppercase", paddingVertical: 8, paddingHorizontal: 4, backgroundColor: colors.bg },
     note: { fontSize: 11, color: colors.muted, paddingBottom: 8 },
     noteWarn: { color: "#f59e0b" },
-    // The card's own action line: a press where prod answers, the fact where it does not.
+    // The card's own action line: a press where ICICI answers, the fact where it does not.
     action: { fontSize: 11, color: colors.muted, marginTop: 6 },
-    actionWrap: { marginTop: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.sell, paddingVertical: 9, alignItems: "center" },
-    actionText: { fontSize: 13, fontWeight: "700", color: colors.sell },
+    actionRow: { flexDirection: "row", gap: 8, marginTop: 8 },
+    actionBtn: { flex: 1, borderRadius: 8, borderWidth: 1, paddingVertical: 9, alignItems: "center" },
+    stopBtn: { borderColor: colors.sell },
+    modifyBtn: { borderColor: colors.accent },
+    actionText: { fontSize: 12.5, fontWeight: "700", color: colors.sell },
+    modifyText: { color: colors.accent },
+    noteGood: { color: colors.buy, fontWeight: "700" },
+    noteBad: { color: colors.sell, fontWeight: "700" },
     requested: { color: "#f59e0b", fontWeight: "700" },
     // Same sheet shape the basket builder uses, so a destructive press looks the same on every screen.
     sheet: { backgroundColor: colors.bg, borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 16, paddingBottom: 34 },
@@ -320,11 +395,23 @@ export default function OrdersScreen() {
     sheetClose: { padding: 4 },
     title: { fontSize: 16, fontWeight: "700", color: colors.text, flexShrink: 1 },
     small: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+    // The modify draft: two numbers the trader edits, labelled with what each one is.
+    fieldRow: { flexDirection: "row", gap: 12, marginTop: 14 },
+    field: { flex: 1 },
+    fieldLabel: { fontSize: 11, fontWeight: "700", color: colors.muted, marginBottom: 6 },
+    input: {
+      backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, borderRadius: 8,
+      paddingHorizontal: 12, paddingVertical: 10, color: colors.text, fontSize: 16,
+    },
     legRow: { flexDirection: "row", justifyContent: "space-between", gap: 10, paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.border },
     legName: { fontSize: 13, fontWeight: "600", color: colors.text, flexShrink: 1 },
     legNote: { fontSize: 12, color: colors.muted, textAlign: "right" },
     block: { marginTop: 12, borderRadius: 10, paddingVertical: 11, paddingHorizontal: 14, alignItems: "center" },
     dangerous: { backgroundColor: colors.sell },
+    // A change is not a destructive press, so it does not wear the cancel colour.
+    sending: { backgroundColor: colors.accent },
+    // A disabled press must look disabled: a solid button that ignores the tap reads as a broker failure.
+    blockOff: { opacity: 0.45 },
     dangerousText: { color: "#ffffff", fontSize: 15, fontWeight: "700" },
     quiet: { borderWidth: 1, borderColor: colors.border },
     quietText: { color: colors.text, fontSize: 15, fontWeight: "600" },
@@ -356,33 +443,77 @@ export default function OrdersScreen() {
   const isError = tab === "gtt" ? gttError : ordersError;
   const refetch = tab === "gtt" ? refetchGtts : refetchOrders;
 
-  // A row ICICI still calls open is the only one with something to stop, so only it carries an action line.
-  // Everything it says comes from the two reads the screen already holds: the broker's book and the app's
-  // own instruction journal, joined on the id the exchange stamped.
+  // A row ICICI still calls open is the only one with something to change or stop, so only it carries an
+  // action line. Everything it says comes from the two reads the screen already holds — the broker's book and
+  // the app's own instruction journal — plus the answers ICICI has already given this session.
   const actionLine = (order: BrokerOrder) => {
     if (normalizeStatus(order.status) !== "OPEN") return null;
+    const target = commandTarget(order, iciciAccount?.accountId ?? null);
+    if (target.ok === "refused") return <Text style={styles.action}>{target.reason}</Text>;
     const decision = cancelDecision(order, journal);
-    const word = cancelWord(decision, INTENT_WINDOW);
-    if (decision.kind !== "offer") {
-      return <Text style={[styles.action, decision.kind === "requested" ? styles.requested : undefined]}>{word.reason}</Text>;
-    }
-    const intent = decision.intent;
-    if (asked[intent.clientId]) return <Text style={[styles.action, styles.requested]}>{WAITING}</Text>;
-    const basket = basketOf(intent);
+    const stop = cancelPress(decision, INTENT_WINDOW);
+    const amend = amendTarget(order);
+    // A basket press already made is not offered twice: prod answers a repeat as a no-op, so the second button
+    // would be a control that does nothing while the first is still on its way.
+    const askedAlready = decision.kind === "offer" && asked[decision.intent.clientId] === true;
+    const press = askedAlready ? null : stop.press;
+    const note = commandNote[target.brokerOrderId];
     return (
       <>
-        <Text style={styles.action}>{word.reason}</Text>
-        <TouchableOpacity
-          style={styles.actionWrap}
-          accessibilityRole="button"
-          accessibilityLabel={`Cancel the unfilled legs of ${basket}`}
-          onPress={() => {
-            setCancelError(null);
-            setSheet({ kind: "order", clientId: intent.clientId, basket, legs: cancelLegs(intent), stopping: decision.legs });
-          }}
-        >
-          <Text style={styles.actionText}>{word.action}</Text>
-        </TouchableOpacity>
+        <Text style={[styles.action, askedAlready || decision.kind === "requested" ? styles.requested : undefined]}>
+          {askedAlready ? WAITING : stop.reason}
+        </Text>
+        {note ? <Text style={[styles.action, note.held ? styles.noteGood : styles.noteBad]}>{note.text}</Text> : null}
+        {amend.ok === "refused" ? <Text style={styles.action}>{amend.reason}</Text> : null}
+        {amend.ok === "amendable" || press ? (
+          <View style={styles.actionRow}>
+            {amend.ok === "amendable" ? (
+              <TouchableOpacity
+                style={[styles.actionBtn, styles.modifyBtn]}
+                accessibilityRole="button"
+                accessibilityLabel={`Modify ${order.symbol || order.orderId} at ICICI`}
+                onPress={() => {
+                  setCancelError(null);
+                  setSheet({
+                    kind: "modify", target, symbol: order.symbol || order.orderId, line: orderLine(order),
+                    draft: { orderType: amend.orderType, quantity: amend.quantity, price: amend.price ?? "" },
+                  });
+                }}
+              >
+                <Text style={[styles.actionText, styles.modifyText]}>Modify</Text>
+              </TouchableOpacity>
+            ) : null}
+            {press === "basket" && decision.kind === "offer" ? (
+              <TouchableOpacity
+                style={[styles.actionBtn, styles.stopBtn]}
+                accessibilityRole="button"
+                accessibilityLabel={`Cancel the unfilled legs of ${basketOf(decision.intent)}`}
+                onPress={() => {
+                  setCancelError(null);
+                  setSheet({
+                    kind: "order", clientId: decision.intent.clientId, basket: basketOf(decision.intent),
+                    legs: cancelLegs(decision.intent), stopping: decision.legs,
+                  });
+                }}
+              >
+                <Text style={styles.actionText}>{stop.label}</Text>
+              </TouchableOpacity>
+            ) : null}
+            {press === "row" ? (
+              <TouchableOpacity
+                style={[styles.actionBtn, styles.stopBtn]}
+                accessibilityRole="button"
+                accessibilityLabel={`Cancel ${order.symbol || order.orderId} at ICICI`}
+                onPress={() => {
+                  setCancelError(null);
+                  setSheet({ kind: "cancel", target, symbol: order.symbol || order.orderId, line: orderLine(order) });
+                }}
+              >
+                <Text style={styles.actionText}>{stop.label}</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
       </>
     );
   };
@@ -426,22 +557,24 @@ export default function OrdersScreen() {
     if (state === "waiting") return <Text style={[styles.action, styles.requested]}>{WAITING}</Text>;
     if (state === "refused") return <Text style={styles.action}>{GTT_REFUSED_REASON}</Text>;
     return (
-      <TouchableOpacity
-        style={styles.actionWrap}
-        accessibilityRole="button"
-        accessibilityLabel={`Cancel the GTT on ${symbol}`}
-        onPress={() => {
-          setCancelError(null);
-          setSheet({
-            kind: "gtt",
-            id: gtt.id,
-            symbol,
-            line: `${side} ${formatNumber(quantity)} · trigger ₹${gtt.trigger_price}${price > 0 ? ` · limit ${formatRupees(price)}` : ""}`,
-          });
-        }}
-      >
-        <Text style={styles.actionText}>Cancel GTT</Text>
-      </TouchableOpacity>
+      <View style={styles.actionRow}>
+        <TouchableOpacity
+          style={[styles.actionBtn, styles.stopBtn]}
+          accessibilityRole="button"
+          accessibilityLabel={`Cancel the GTT on ${symbol}`}
+          onPress={() => {
+            setCancelError(null);
+            setSheet({
+              kind: "gtt",
+              id: gtt.id,
+              symbol,
+              line: `${side} ${formatNumber(quantity)} · trigger ₹${gtt.trigger_price}${price > 0 ? ` · limit ${formatRupees(price)}` : ""}`,
+            });
+          }}
+        >
+          <Text style={styles.actionText}>Cancel GTT</Text>
+        </TouchableOpacity>
+      </View>
     );
   };
 
@@ -509,10 +642,11 @@ export default function OrdersScreen() {
     );
   };
 
-  // The card now reads two things that arrive after the first render — the instruction journal and this
-  // screen's own asked-flags — so both belong in the memo's dependencies. Memoising on styles alone would
-  // keep the first render's closure and print "not checked against this app's instructions" forever.
-  const renderOrderItem = useCallback(({ item }: { item: BrokerOrder }) => renderOrderCard(item), [styles, colors, journal, asked]);
+  // The card now reads three things that arrive after the first render — the instruction journal, this
+  // screen's own asked-flags, and ICICI's answers to the commands sent from it — so all three belong in the
+  // memo's dependencies. Memoising on styles alone would keep the first render's closure and print
+  // "the app's instruction list has not answered" forever.
+  const renderOrderItem = useCallback(({ item }: { item: BrokerOrder }) => renderOrderCard(item), [styles, colors, journal, asked, commandNote, iciciAccount?.accountId]);
   const renderGttItem = useCallback(({ item }: { item: GttOrder }) => renderGttCard(item), [styles, colors]);
 
   // Two broker rows can carry the same blank order id, and a FlatList renders one item per key — the row
@@ -539,9 +673,9 @@ export default function OrdersScreen() {
           seenExchanges.length ? `, ${seenExchanges.join(" + ")}` : ""}`}
       </Text>
       {ordersState.reason ? <Text style={[styles.note, styles.noteWarn]}>{ordersState.reason}</Text> : null}
-      {/* Where a cancel comes from, stated once instead of by implication on every card. */}
+      {/* What the app may do to an open order, stated once instead of by implication on every card. */}
       <Text style={styles.note}>
-        {"Cancel is offered for orders this app's desk filed, because the server stops what it journaled. An order placed in ICICI is cancelled in ICICI."}
+        {"An open order can be modified or stopped here, at ICICI, whether it was placed from this app or from ICICI's own. ICICI decides which changes it accepts."}
       </Text>
       {otherOrders.length > 0 ? (
         <Text style={[styles.note, styles.noteWarn]}>
@@ -619,20 +753,43 @@ export default function OrdersScreen() {
     gtt: gtts ? String(gtts.length) : "–",
   };
 
-  // Opening this sheet sends nothing. Every leg of the instruction is listed, filled ones included, because
-  // the reference prod cancels is the basket's — and the press is labelled with the count it actually stops.
-  const orderSheet = sheet?.kind === "order" ? sheet : null;
-  const gttSheet = sheet?.kind === "gtt" ? sheet : null;
+  // Opening a sheet sends nothing. The basket sheet lists every leg because the reference prod stops is the
+  // basket's; the two command sheets name the single row the command is addressed to; the modify sheet holds
+  // the numbers about to be sent, so the press is checked against what is on screen rather than what was
+  // typed a minute ago. A press that cannot go is disabled with the reason printed beside it, never silently.
+  const orderSheet = shownSheet?.kind === "order" ? shownSheet : null;
+  const gttSheet = shownSheet?.kind === "gtt" ? shownSheet : null;
+  const stopSheet = shownSheet?.kind === "cancel" ? shownSheet : null;
+  const namedSheet = stopSheet ?? modifySheet;
+  const sheetTitle = orderSheet
+    ? `Cancel the unfilled legs of ${orderSheet.basket}?`
+    : gttSheet
+      ? "Cancel this GTT?"
+      : stopSheet
+        ? "Cancel this order at ICICI?"
+        : `Modify ${modifySheet?.symbol ?? ""}`;
+  const sheetPrimary = cancelling
+    ? (modifySheet ? "Sending" : "Cancelling")
+    : orderSheet
+      ? `Cancel ${orderSheet.stopping.length} unfilled leg${orderSheet.stopping.length === 1 ? "" : "s"}`
+      : gttSheet
+        ? "Cancel GTT"
+        : stopSheet
+          ? "Cancel this order"
+          : "Send change";
+  const sheetQuiet = orderSheet ? "Keep the orders" : gttSheet ? "Keep the GTT" : stopSheet ? "Keep it" : "Close without sending";
   const cancelSheet = (
     <Modal visible={sheet !== null} transparent animationType="slide" onRequestClose={closeSheet}>
       <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "flex-end" }}>
         <View style={styles.sheet}>
           <View style={styles.sheetHead}>
-            <Text style={styles.title}>{orderSheet ? `Cancel the unfilled legs of ${orderSheet.basket}?` : "Cancel this GTT?"}</Text>
-            <TouchableOpacity style={styles.sheetClose} onPress={closeSheet} accessibilityRole="button" accessibilityLabel="Close without cancelling">
+            <Text style={styles.title}>{sheetTitle}</Text>
+            <TouchableOpacity style={styles.sheetClose} onPress={closeSheet} accessibilityRole="button"
+              accessibilityLabel={modifySheet ? "Close without sending the change" : "Close without cancelling"}>
               <Ionicons name="close" size={22} color={colors.muted} />
             </TouchableOpacity>
           </View>
+          {namedSheet ? <Text style={styles.small}>{`${namedSheet.symbol} · ${namedSheet.line}`}</Text> : null}
           {orderSheet ? (
             <>
               <Text style={styles.small}>
@@ -648,32 +805,75 @@ export default function OrdersScreen() {
                 {'The order stays on this screen as "cancel requested" until ICICI confirms it. A cancel that is not confirmed is not a cancelled order.'}
               </Text>
             </>
-          ) : (
+          ) : stopSheet ? (
+            <Text style={[styles.small, { marginTop: 6 }]}>
+              ICICI will be asked to stop this one order. What has already filled stays in your positions.
+            </Text>
+          ) : gttSheet ? (
+            <Text style={[styles.small, { marginTop: 6 }]}>
+              If ICICI is holding this GTT the app asks for the delete; if it was never sent, the app cancels it in its own journal. An order the GTT already triggered stays in your book.
+            </Text>
+          ) : modifySheet ? (
             <>
-              {gttSheet ? <Text style={styles.title}>{`${gttSheet.symbol} · ${gttSheet.line}`}</Text> : null}
-              <Text style={styles.small}>
-                If ICICI is holding this GTT the app asks for the delete; if it was never sent, the app cancels it in its own journal. An order the GTT already triggered stays in your book.
+              <View style={styles.fieldRow}>
+                <View style={styles.field}>
+                  <Text style={styles.fieldLabel}>Quantity</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={modifySheet.draft.quantity}
+                    onChangeText={(value) => writeDraft({ quantity: value })}
+                    keyboardType="number-pad"
+                    placeholder="0"
+                    placeholderTextColor={colors.muted}
+                    accessibilityLabel="New quantity"
+                  />
+                </View>
+                {modifySheet.draft.orderType === "limit" ? (
+                  <View style={styles.field}>
+                    <Text style={styles.fieldLabel}>Price</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={modifySheet.draft.price}
+                      onChangeText={(value) => writeDraft({ price: value })}
+                      keyboardType="decimal-pad"
+                      placeholder="0.00"
+                      placeholderTextColor={colors.muted}
+                      accessibilityLabel="New limit price"
+                    />
+                  </View>
+                ) : null}
+              </View>
+              <Text style={[styles.small, { marginTop: 12 }]}>
+                ICICI decides whether it allows this change. The order type stays as filed, and what has already filled is never reversed.
               </Text>
+              {modifyBlock ? <Text style={styles.small}>{modifyBlock}</Text> : null}
             </>
-          )}
+          ) : null}
           {cancelError ? <Text style={styles.alert}>{cancelError}</Text> : null}
           <TouchableOpacity
-            style={[styles.block, styles.dangerous]}
+            style={[styles.block, styles.dangerous, modifySheet ? styles.sending : null, modifyBlock ? styles.blockOff : null]}
             onPress={sendCancel}
-            disabled={cancelling}
+            disabled={cancelling || !!modifyBlock}
             accessibilityRole="button"
-            accessibilityLabel={orderSheet ? `Confirm cancelling ${orderSheet.stopping.length} unfilled legs` : "Confirm cancelling this GTT"}
+            accessibilityLabel={
+              orderSheet
+                ? `Confirm cancelling ${orderSheet.stopping.length} unfilled leg${orderSheet.stopping.length === 1 ? "" : "s"}`
+                : stopSheet
+                  ? `Confirm cancelling ${stopSheet.symbol} at ICICI`
+                  : modifySheet
+                    ? `Confirm sending the change to ${modifySheet.symbol}`
+                    : "Confirm cancelling this GTT"
+            }
           >
-            <Text style={styles.dangerousText}>
-              {cancelling
-                ? "Cancelling"
-                : orderSheet
-                  ? `Cancel ${orderSheet.stopping.length} unfilled leg${orderSheet.stopping.length === 1 ? "" : "s"}`
-                  : "Cancel GTT"}
-            </Text>
+            <Text style={styles.dangerousText}>{sheetPrimary}</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.block, styles.quiet]} onPress={closeSheet} accessibilityRole="button" accessibilityLabel="Keep the orders and close">
-            <Text style={styles.quietText}>{gttSheet ? "Keep the GTT" : "Keep the orders"}</Text>
+          <TouchableOpacity
+            style={[styles.block, styles.quiet]}
+            onPress={closeSheet}
+            accessibilityRole="button"
+            accessibilityLabel={modifySheet ? "Leave the order unchanged and close" : "Keep the orders and close"}
+          >
+            <Text style={styles.quietText}>{sheetQuiet}</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -682,9 +882,6 @@ export default function OrdersScreen() {
 
   return (
     <View style={styles.container}>
-      {/* The notices a toast said out loud and the trader did not tap are still here, unread, above the book.
-          Renders nothing until prod has a live notice for this account. */}
-      <OrderNoticeList />
       <View style={styles.tabBar}>
         {TABS.map((t) => (
           <TouchableOpacity

@@ -12,12 +12,14 @@ const plan = readFileSync(resolve(root, "packages/shared/src/api/order-cancel.ts
 const index = readFileSync(resolve(root, "packages/shared/src/api/index.ts"), "utf8");
 
 /**
- * Cancelling an open order from the phone.
+ * Stopping an open order from the phone.
  *
- * The Orders list is ICICI's book keyed by the broker's order id, while prod's cancel route is addressed by
- * this app's instruction reference. The join is the broker id prod already stores on each leg, so a card may
- * offer the press only when that join exists — and must say why it does not when it does not. A fill is never
- * reversed by a cancel, which is the one fact the confirm sheet exists to state before the press.
+ * The Orders list is ICICI's book keyed by the broker's order id, while prod's basket cancel route is
+ * addressed by this app's instruction reference. The join is the broker id prod already stores on each leg, so
+ * a card may offer that press only when the join exists. Where it does not — an order placed in ICICI's own
+ * app, or one the journal has not answered for — the card still offers a stop, addressed by the broker id
+ * itself, which is the whole point of the command route. A fill is never reversed by a cancel, which is the
+ * one fact the confirm sheet exists to state before the press.
  */
 
 const leg = (over = {}) => ({
@@ -220,7 +222,7 @@ describe("The Orders screen wires the press", () => {
 
   it("marks the row as asked only once the server has journalled it", () => {
     expect(screen).toContain("setAsked(prev => ({ ...prev, [snapshot.clientId]: true }))");
-    expect(screen).toContain("if (asked[intent.clientId]) return");
+    expect(screen).toContain("asked[decision.intent.clientId] === true");
     expect(screen).toContain('\'The order stays on this screen as "cancel requested" until ICICI confirms it.');
   });
 
@@ -231,27 +233,35 @@ describe("The Orders screen wires the press", () => {
     expect(screen).toContain("An order the GTT already triggered stays in your book.");
   });
 
-  it("states once where a cancel can come from", () => {
-    expect(screen).toContain("An order placed in ICICI is cancelled in ICICI.");
-    expect(screen).toContain("Not placed in this app — cancel it in ICICI.");
+  it("stops any open row instead of sending the trader to ICICI", () => {
+    // The old line on these rows was "cancel it in ICICI", which was true only while the app had no command
+    // route. Now the same press exists on the card, addressed by the broker id, so the header says where a
+    // stop can come from and each unjournaled row says what the app will do about it.
+    expect(screen).toContain("An open order can be modified or stopped here, at ICICI, whether it was placed from this app or from ICICI's own.");
+    expect(screen).toContain("Placed in ICICI, not in this app — the app stops this one order.");
+    expect(screen).toContain("The app's instruction list has not answered, so it stops this one order only.");
+    expect(screen).not.toContain("cancel it in ICICI");
   });
 
   it("re-creates the row renderer when the journal lands", () => {
     // The action line closes over the journal read. A renderer memoised on styles alone would keep the first
     // render's closure, in which nothing has loaded, and freeze every card on "not checked".
-    expect(screen).toContain("useCallback(({ item }: { item: BrokerOrder }) => renderOrderCard(item), [styles, colors, journal, asked])");
+    expect(screen).toContain("useCallback(({ item }: { item: BrokerOrder }) => renderOrderCard(item), [styles, colors, journal, asked, commandNote, iciciAccount?.accountId])");
   });
 
-  it("leaves modify out until the server has a durable amendment workflow", () => {
-    // The broker adapter raises UNSUPPORTED_OPERATION for modify, so a phone-only press would be a dead
-    // control. It ships with its own branch, after execution_amend exists.
-    expect(screen).not.toContain("Change price");
-    expect(plan).not.toMatch(/amend|modify/i);
+  it("offers modify only on a row the command route can address", () => {
+    // Every action line starts by asking whether the app can name this order to ICICI at all; a row that
+    // cannot be addressed prints the reason and no button, so no press is offered that the server refuses.
+    expect(screen).toContain("const target = commandTarget(order, iciciAccount?.accountId ?? null)");
+    expect(screen).toContain("if (target.ok === \"refused\") return <Text style={styles.action}>{target.reason}</Text>");
+    expect(screen).toContain("const amend = amendTarget(order)");
+    expect(screen).toContain("amend.ok === \"refused\" ? <Text style={styles.action}>{amend.reason}</Text>");
   });
 
   it("keeps the screen read-only until a press", () => {
-    // No route other than the two cancel commands is called from this screen.
+    // No route other than the two cancel commands and the one broker command is called from this screen, and
+    // the command appears twice because a stop and a change both go through it.
     expect(screen).not.toMatch(/client\.post|api\.place|usePlaceOrder/);
-    expect(screen.match(/\.mutate\(/g)).toHaveLength(2);
+    expect(screen.match(/\.mutate\(/g)).toHaveLength(4);
   });
 });
